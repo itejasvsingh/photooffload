@@ -31,27 +31,34 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(.systemGroupedBackground)
-                    .ignoresSafeArea()
+                AppBackground()
 
                 ScrollView {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 16) {
                         driveStatusCard
                         newItemsCard
                         actionButtons
 
                         if backupEngine.isRunning || backupEngine.lastResult != nil {
                             progressSection
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
-                    .padding()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
             }
             .navigationTitle("PhotoOffload")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: {
-                        Image(systemName: "gearshape")
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(.fill.tertiary, in: Circle())
                     }
                 }
             }
@@ -73,6 +80,8 @@ struct ContentView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active && !backupEngine.isRunning { driveManager.refresh() }
             }
+            .animation(.spring(duration: 0.35), value: backupEngine.isRunning)
+            .animation(.spring(duration: 0.35), value: backupEngine.lastResult != nil)
             .alert("Delete from iPhone?", isPresented: $showDeleteConfirmation) {
                 Button("Cancel", role: .cancel) { }
                 Button("Delete \(backupEngine.verifiedAssets.count) items", role: .destructive) {
@@ -87,201 +96,230 @@ struct ContentView: View {
     // MARK: - Cards
 
     private var driveStatusCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("External Drive")
-                .font(.headline)
+        Card {
+            HStack(spacing: 14) {
+                IconBadge(
+                    systemName: driveManager.status.folderURL == nil
+                        ? "externaldrive.badge.questionmark"
+                        : (driveManager.status.isConnected
+                           ? "externaldrive.fill.badge.checkmark"
+                           : "externaldrive.badge.exclamationmark"),
+                    tint: driveManager.status.folderURL == nil
+                        ? .gray
+                        : (driveManager.status.isConnected ? .green : .orange)
+                )
 
-            if let url = driveManager.status.folderURL {
-                HStack {
-                    Image(systemName: driveManager.status.isConnected
-                          ? "externaldrive.connected.to.line.below"
-                          : "externaldrive.badge.exclamationmark")
-                        .foregroundStyle(driveManager.status.isConnected ? .green : .orange)
-                        .font(.title2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(url.lastPathComponent)
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                        Text(driveManager.status.isConnected
-                             ? "Connected • \(driveManager.formatFreeSpace()) free"
-                             : "Not reachable")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-            } else {
-                HStack {
-                    Image(systemName: "externaldrive.badge.exclamationmark")
-                        .foregroundStyle(.orange)
-                        .font(.title2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Not connected")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(driveManager.status.folderURL?.lastPathComponent ?? "No drive selected")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    if driveManager.status.folderURL != nil {
+                        HStack(spacing: 5) {
+                            StatusDot(on: driveManager.status.isConnected)
+                            Text(driveManager.status.isConnected
+                                 ? "\(driveManager.formatFreeSpace()) free"
+                                 : "Not reachable")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
                         Text("Choose a folder on your SSD")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer()
+
+                    if let error = driveManager.status.errorMessage {
+                        Text(error)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
                 }
-            }
 
-            Button(driveManager.status.folderURL == nil ? "Choose SSD folder" : "Change folder") {
-                driveManager.pickFolder()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(driveManager.isPickingFolder)
+                Spacer(minLength: 0)
 
-            if let error = driveManager.status.errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                Button {
+                    driveManager.pickFolder()
+                } label: {
+                    Text(driveManager.status.folderURL == nil ? "Choose" : "Change")
+                        .font(.footnote.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(.blue)
+                .disabled(driveManager.isPickingFolder)
             }
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
     }
 
     private var newItemsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("New items to back up")
-                .font(.headline)
+        Card {
+            HStack(spacing: 14) {
+                IconBadge(
+                    systemName: ledgerManager.pendingCount == 0 ? "checkmark.circle.fill" : "photo.stack.fill",
+                    tint: ledgerManager.pendingCount == 0 ? .green : .blue
+                )
 
-            if let message = photoAccessMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            if ledgerManager.isLoading || ledgerManager.isScanning {
-                HStack {
-                    ProgressView()
-                    Text("Scanning library...")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("New to back up")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                }
-            } else {
-                HStack {
-                    Text(ledgerManager.pendingCount.map { String($0) } ?? "—")
-                        .font(.system(size: 48, weight: .bold, design: .rounded))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    if ledgerManager.pendingCount == 0 {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 48))
-                            .foregroundStyle(.green)
+
+                    if ledgerManager.isLoading || ledgerManager.isScanning {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Scanning library…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 2)
+                    } else {
+                        Text(ledgerManager.pendingCount.map { "\($0)" } ?? "—")
+                            .font(.system(size: 30, weight: .bold, design: .rounded))
+                            .contentTransition(.numericText())
+                    }
+
+                    if let message = photoAccessMessage {
+                        Text(message)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+
+                Spacer(minLength: 0)
             }
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
     }
 
     private var actionButtons: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             Button {
                 deleteMessage = nil
                 backupEngine.startBackup()
             } label: {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle.fill")
-                    Text(backupEngine.isRunning ? "Backing up..." : "Back up now")
-                        .fontWeight(.semibold)
+                        .font(.system(size: 17, weight: .semibold))
+                    Text(backupEngine.isRunning ? "Backing up…" : "Back up now")
+                        .font(.system(size: 17, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .foregroundStyle(.white)
+            .background(
+                LinearGradient(
+                    colors: (backupEngine.isRunning || !driveManager.status.isConnected)
+                        ? [Color.gray.opacity(0.5), Color.gray.opacity(0.45)]
+                        : [Color.blue, Color.blue.opacity(0.78)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .shadow(color: .blue.opacity(driveManager.status.isConnected && !backupEngine.isRunning ? 0.25 : 0), radius: 12, y: 6)
             .disabled(backupEngine.isRunning || !driveManager.status.isConnected)
 
             if backupEngine.isRunning {
                 Button {
                     backupEngine.stopBackup()
                 } label: {
-                    HStack {
-                        Image(systemName: "stop.circle.fill")
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.fill")
                         Text("Stop")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
                 .foregroundStyle(.red)
+                .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
 
             if let error = backupEngine.errorMessage {
-                Text(error)
+                Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
             }
         }
     }
 
     private var progressSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(backupEngine.isRunning ? "Backing up…" : "Backup finished")
-                .font(.headline)
-
-            ProgressView(value: backupEngine.progress) {
+        Card {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text(backupEngine.currentFile)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Text(backupEngine.isRunning ? "Backing up" : "Backup finished")
+                        .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Text("\(backupEngine.processedCount) / \(backupEngine.totalCount)")
+                    if backupEngine.isRunning {
+                        Text("\(backupEngine.processedCount) / \(backupEngine.totalCount)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if backupEngine.isRunning {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ProgressBar(value: backupEngine.progress)
+                        Text(backupEngine.currentFile)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                if let result = backupEngine.lastResult {
+                    HStack(spacing: 10) {
+                        StatPill(label: "Copied", value: "\(result.copied)", systemName: "checkmark.circle.fill", color: .green)
+                        StatPill(label: "Skipped", value: "\(result.skipped)", systemName: "arrow.uturn.forward.circle.fill", color: .gray)
+                        StatPill(label: "Failed", value: "\(result.failed.count)", systemName: "xmark.circle.fill", color: .red)
+                    }
+
+                    if !result.failed.isEmpty {
+                        DisclosureGroup("Failed items (\(result.failed.count))") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(result.failed) { item in
+                                    Text("\(item.name): \(item.reason)")
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .tint(.primary)
+                    }
+
+                    // Only items whose files were ALL copied and verified are ever offered.
+                    if settings.deleteAfterBackup && !backupEngine.verifiedAssets.isEmpty {
+                        Button {
+                            showDeleteConfirmation = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "trash.fill")
+                                Text("Delete \(backupEngine.verifiedAssets.count) verified items from iPhone")
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                        }
+                        .foregroundStyle(.red)
+                        .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+
+                if let message = deleteMessage {
+                    Text(message)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            .tint(.blue)
-
-            if let result = backupEngine.lastResult {
-                HStack(spacing: 20) {
-                    StatPill(label: "Copied", value: "\(result.copied)", color: .green)
-                    StatPill(label: "Skipped", value: "\(result.skipped)", color: .gray)
-                    StatPill(label: "Failed", value: "\(result.failed.count)", color: .red)
-                }
-
-                if !result.failed.isEmpty {
-                    DisclosureGroup("Failed items (\(result.failed.count))") {
-                        ForEach(result.failed) { item in
-                            Text("\(item.name): \(item.reason)")
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-                    }
-                }
-
-                // Only items whose files were ALL copied and verified are ever offered.
-                if settings.deleteAfterBackup && !backupEngine.verifiedAssets.isEmpty {
-                    Button("Delete \(backupEngine.verifiedAssets.count) verified items from iPhone") {
-                        showDeleteConfirmation = true
-                    }
-                    .buttonStyle(.bordered)
-                    .foregroundStyle(.red)
-                }
-            }
-
-            if let message = deleteMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
     }
 
     // MARK: - Actions
@@ -321,24 +359,107 @@ struct ContentView: View {
     }
 }
 
+// MARK: - Shared UI pieces
+
+/// Soft, subtly tinted backdrop instead of a flat system background.
+private struct AppBackground: View {
+    var body: some View {
+        LinearGradient(
+            colors: [
+                Color(.systemGroupedBackground),
+                Color.blue.opacity(0.05)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+        .ignoresSafeArea()
+    }
+}
+
+/// Rounded, lightly elevated container used for every card on the main screen.
+private struct Card<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.04), radius: 8, y: 3)
+    }
+}
+
+/// Circular colored icon badge used in place of a bare SF Symbol.
+private struct IconBadge: View {
+    let systemName: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 42, height: 42)
+            .background(tint.opacity(0.14), in: Circle())
+    }
+}
+
+private struct StatusDot: View {
+    let on: Bool
+    var body: some View {
+        Circle()
+            .fill(on ? Color.green : Color.orange)
+            .frame(width: 6, height: 6)
+    }
+}
+
+/// Thin rounded progress track with an animated fill.
+private struct ProgressBar: View {
+    let value: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+                Capsule()
+                    .fill(
+                        LinearGradient(colors: [.blue, .blue.opacity(0.7)],
+                                       startPoint: .leading, endPoint: .trailing)
+                    )
+                    .frame(width: max(6, geo.size.width * CGFloat(min(max(value, 0), 1))))
+                    .animation(.easeInOut(duration: 0.25), value: value)
+            }
+        }
+        .frame(height: 8)
+    }
+}
+
 struct StatPill: View {
     let label: String
     let value: String
+    var systemName: String? = nil
     let color: Color
 
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 4) {
+            if let systemName {
+                Image(systemName: systemName)
+                    .font(.caption)
+                    .foregroundStyle(color)
+            }
             Text(value)
-                .font(.title2)
-                .fontWeight(.bold)
+                .font(.title3.weight(.bold))
                 .foregroundStyle(color)
+                .contentTransition(.numericText())
             Text(label)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(color.opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(.vertical, 10)
+        .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
