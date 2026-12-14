@@ -1,12 +1,6 @@
-
 import Foundation
 import Photos
 import UIKit
-
-struct BackupOutcome {
-    let entry: LedgerEntry
-    let bytes: Int64
-}
 
 @MainActor
 final class BackupEngine: ObservableObject {
@@ -20,8 +14,6 @@ final class BackupEngine: ObservableObject {
     /// Assets whose every file was copied AND size-verified in the latest run.
     /// This is the only list the delete step is allowed to use.
     @Published private(set) var verifiedAssets: [PHAsset] = []
-    /// Assets selected for manual backup (when manualSelectionMode is enabled)
-    @Published var selectedAssets: [PHAsset] = []
 
     private var stopRequested = false
     private let driveManager: DriveManager
@@ -36,7 +28,22 @@ final class BackupEngine: ObservableObject {
 
     // MARK: Control
 
-    func startBackup() {
+    /// Auto-sync mode: automatically detects and backs up only new (not yet uploaded) photos & videos.
+    func startAutoBackup() {
+        startBackup(customAssets: nil)
+    }
+
+    /// Manual mode: backs up the specific photos & videos selected by the user in the gallery.
+    func startManualBackup(assets: [PHAsset]) {
+        guard !assets.isEmpty else { return }
+        // Sort oldest-first so day sequence numbers stay chronological.
+        let sorted = assets.sorted {
+            PhotoLibrary.creationDate(of: $0) < PhotoLibrary.creationDate(of: $1)
+        }
+        startBackup(customAssets: sorted)
+    }
+
+    private func startBackup(customAssets: [PHAsset]?) {
         guard !isRunning else { return }
         errorMessage = nil
 
@@ -60,7 +67,7 @@ final class BackupEngine: ObservableObject {
         verifiedAssets = []
         UIApplication.shared.isIdleTimerDisabled = true
 
-        Task { await performBackup() }
+        Task { await performBackup(customAssets: customAssets) }
     }
 
     func stopBackup() {
@@ -71,26 +78,13 @@ final class BackupEngine: ObservableObject {
         verifiedAssets = []
     }
 
-    func toggleAssetSelection(_ asset: PHAsset) {
-        if let index = selectedAssets.firstIndex(of: asset) {
-            selectedAssets.remove(at: index)
-        } else {
-            selectedAssets.append(asset)
-        }
-    }
-
-    func selectAllPending(_ assets: [PHAsset]) {
-        selectedAssets = assets
-    }
-
-    func clearSelection() {
-        selectedAssets.removeAll()
-    }
-
     // MARK: Run
 
-    private func performBackup() async {
-        let result = await backupAllAssets()
+    private func performBackup(customAssets: [PHAsset]?) async {
+        // Always sync ledger with the connected drive first so we never duplicate.
+        await ledgerManager.loadAll()
+
+        let result = await backupAssets(customAssets: customAssets)
         lastResult = result
         isRunning = false
         UIApplication.shared.isIdleTimerDisabled = false
@@ -98,24 +92,24 @@ final class BackupEngine: ObservableObject {
         await ledgerManager.refreshPending()
     }
 
-    private func backupAllAssets() async -> BackupResult {
-        // Library scan happens off the main thread so the screen does not freeze.
-        let snapshot = ledgerManager.keySnapshot()
-        let scan = await Task.detached(priority: .userInitiated) {
-            LedgerManager.scan(backedUp: snapshot)
-        }.value
-
+    private func backupAssets(customAssets: [PHAsset]?) async -> BackupResult {
         let pending: [PHAsset]
-        if settings.manualSelectionMode {
-            pending = selectedAssets.filter { !ledgerManager.isBackedUp(key: makeKey(for: $0)) }
+        let skipped: Int
+
+        if let selected = customAssets {
+            // Manual selection: upload everything the user explicitly chose.
+            pending = selected
+            skipped = 0
         } else {
+            // Auto mode: scan off the main thread and upload only what isn't already on the drive.
+            let snapshot = ledgerManager.keySnapshot()
             let scan = await Task.detached(priority: .userInitiated) {
                 LedgerManager.scan(backedUp: snapshot)
             }.value
             pending = scan.pending
+            skipped = scan.libraryCount - pending.count
         }
 
-        let skipped = settings.manualSelectionMode ? 0 : (scan.libraryCount - pending.count)
         totalCount = pending.count
 
         if pending.isEmpty {
@@ -136,21 +130,36 @@ final class BackupEngine: ObservableObject {
             } catch {
                 for asset in group.assets {
                     let name = PhotoLibrary.primaryResource(of: asset)?.originalFilename ?? "Unknown"
-                    failed.append(FailedItem(id: asset.localIdentifier, name: name,
-                                             reason: "Could not create folder: \(error.localizedDescription)"))
+                    failed.append(FailedItem(
+                        id: asset.localIdentifier,
+                        name: name,
+                        reason: "Could not create folder: \(error.localizedDescription)"
+                    ))
                     processedCount += 1
                 }
                 progress = Double(processedCount) / Double(max(totalCount, 1))
                 continue
             }
 
-            var nextNumber = (Self.existingNumbers(in: folderURL).max() ?? 0) + 1
+            // Track next available sequence number per DDMMM date prefix inside this month folder.
+            var nextNumberByPrefix: [String: Int] = [:]
 
             for asset in group.assets {
                 if stopRequested { break outer }
 
                 let name = PhotoLibrary.primaryResource(of: asset)?.originalFilename ?? "Unknown"
                 currentFile = name
+
+                let creationDate = PhotoLibrary.creationDate(of: asset)
+                let datePrefix = BackupNaming.datePrefix(for: creationDate)
+
+                let nextNumber: Int
+                if let cached = nextNumberByPrefix[datePrefix] {
+                    nextNumber = cached
+                } else {
+                    let maxExisting = Self.existingNumbers(in: folderURL, forDatePrefix: datePrefix).max() ?? 0
+                    nextNumber = maxExisting + 1
+                }
 
                 do {
                     let outcome = try await Self.backupAsset(
@@ -164,12 +173,13 @@ final class BackupEngine: ObservableObject {
                     verifiedAssets.append(asset)
                     bytesCopied += outcome.bytes
                     copied += 1
-                    nextNumber += 1
+                    nextNumberByPrefix[datePrefix] = nextNumber + 1
                 } catch {
-                    // backupAsset already removed every file it wrote for this asset,
-                    // so the number can safely be reused by the next asset.
-                    failed.append(FailedItem(id: asset.localIdentifier, name: name,
-                                             reason: error.localizedDescription))
+                    failed.append(FailedItem(
+                        id: asset.localIdentifier,
+                        name: name,
+                        reason: error.localizedDescription
+                    ))
                     if let backupError = error as? BackupError, case .noSpace = backupError {
                         errorMessage = "The drive is full. Free some space and run again."
                         stopRequested = true
@@ -181,21 +191,28 @@ final class BackupEngine: ObservableObject {
             }
         }
 
-        return BackupResult(totalItems: pending.count, copied: copied, skipped: skipped,
-                            failed: failed, bytesCopied: bytesCopied)
+        return BackupResult(
+            totalItems: pending.count,
+            copied: copied,
+            skipped: skipped,
+            failed: failed,
+            bytesCopied: bytesCopied
+        )
     }
 
     // MARK: Folders
 
-    /// Assets arrive oldest-first, so same-month assets are always next to each other.
+    /// Groups assets by YYYY/MMMM folder path.
     private static func group(_ assets: [PHAsset]) -> [AssetGroup] {
         var groups: [AssetGroup] = []
+        var indexByFolder: [String: Int] = [:]
         for asset in assets {
             let date = PhotoLibrary.creationDate(of: asset)
             let name = BackupNaming.folderName(for: date)
-            if let last = groups.last, last.folderName == name {
-                groups[groups.count - 1].assets.append(asset)
+            if let idx = indexByFolder[name] {
+                groups[idx].assets.append(asset)
             } else {
+                indexByFolder[name] = groups.count
                 groups.append(AssetGroup(date: date, folderName: name, assets: [asset]))
             }
         }
@@ -211,14 +228,14 @@ final class BackupEngine: ObservableObject {
         return folderURL
     }
 
-    private static func existingNumbers(in folderURL: URL) -> [Int] {
+    private static func existingNumbers(in folderURL: URL, forDatePrefix prefix: String) -> [Int] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folderURL.path)) ?? []
-        return names.compactMap { BackupNaming.existingNumber(inFileName: $0) }
+        return names.compactMap { BackupNaming.existingNumber(inFileName: $0, forDatePrefix: prefix) }
     }
 
     // MARK: Copying one asset (runs off the main thread)
 
-    /// Copies every part of one asset (original, Live Photo video, optional edit).
+    /// Copies every part of one asset (original photo or video, Live Photo video, optional edit).
     /// All-or-nothing: if any part fails, every file already written for this asset is removed.
     nonisolated private static func backupAsset(
         _ asset: PHAsset,
@@ -240,8 +257,9 @@ final class BackupEngine: ObservableObject {
             (resource.originalFilename as NSString).pathExtension.lowercased()
         }
 
+        let primaryFileName = BackupNaming.fileName(datePrefix: datePrefix, number: number, ext: ext(of: primary))
         var parts: [(resource: PHAssetResource, fileName: String)] = [
-            (primary, BackupNaming.fileName(datePrefix: datePrefix, number: number, ext: ext(of: primary)))
+            (primary, primaryFileName)
         ]
 
         if asset.mediaSubtypes.contains(.photoLive),
@@ -249,15 +267,30 @@ final class BackupEngine: ObservableObject {
             parts.append((paired, BackupNaming.fileName(datePrefix: datePrefix, number: number, ext: "mov")))
         }
 
-        if includeEdited, asset.mediaType == .image,
-           let edited = resources.first(where: { $0.type == .fullSizePhoto }) {
-            parts.append((edited, BackupNaming.fileName(datePrefix: datePrefix, number: number,
-                                                        suffix: "_edited", ext: ext(of: edited))))
+        if includeEdited {
+            if asset.mediaType == .image,
+               let edited = resources.first(where: { $0.type == .fullSizePhoto }) {
+                parts.append((edited, BackupNaming.fileName(
+                    datePrefix: datePrefix,
+                    number: number,
+                    suffix: "_edited",
+                    ext: ext(of: edited)
+                )))
+            } else if asset.mediaType == .video,
+                      let editedVideo = resources.first(where: { $0.type == .fullSizeVideo }) {
+                parts.append((editedVideo, BackupNaming.fileName(
+                    datePrefix: datePrefix,
+                    number: number,
+                    suffix: "_edited",
+                    ext: ext(of: editedVideo)
+                )))
+            }
         }
 
         let fm = FileManager.default
         var written: [URL] = []
         var primarySize: Int64 = 0
+        var totalBytes: Int64 = 0
 
         do {
             for (index, part) in parts.enumerated() {
@@ -265,10 +298,14 @@ final class BackupEngine: ObservableObject {
                 if fm.fileExists(atPath: destURL.path) {
                     throw BackupError.writeFailed("\(part.fileName) already exists")
                 }
-                let size = try await copyResource(part.resource, to: destURL,
-                                                  creationDate: creationDate,
-                                                  modificationDate: modificationDate)
+                let size = try await copyResource(
+                    part.resource,
+                    to: destURL,
+                    creationDate: creationDate,
+                    modificationDate: modificationDate
+                )
                 written.append(destURL)
+                totalBytes += size
                 if index == 0 { primarySize = size }
             }
         } catch {
@@ -276,6 +313,7 @@ final class BackupEngine: ObservableObject {
             throw error
         }
 
+        let relativePath = "\(folderName)/\(primaryFileName)"
         let entry = LedgerEntry(
             originalFilename: primary.originalFilename,
             creationDateMs: BackupNaming.creationMs(creationDate),
@@ -283,13 +321,13 @@ final class BackupEngine: ObservableObject {
             localIdentifier: asset.localIdentifier,
             backedUpAt: Date(),
             folderName: folderName,
-            fileNumber: number
+            fileNumber: number,
+            relativePath: relativePath
         )
-        let total = primarySize
-        return BackupOutcome(entry: entry, bytes: total)
+        return BackupOutcome(entry: entry, bytes: totalBytes)
     }
 
-    /// library -> temp file -> ".partial" on the SSD -> size check -> rename.
+    /// Streams library -> temp file -> ".partial" on the SSD -> size check -> atomic rename.
     /// Temp and partial files are always removed, on success and on failure.
     nonisolated private static func copyResource(
         _ resource: PHAssetResource,
@@ -322,16 +360,15 @@ final class BackupEngine: ObservableObject {
         guard fileSize(at: partialURL) == size else { throw BackupError.verificationFailed }
 
         try fm.moveItem(at: partialURL, to: destURL)
-        // Dates are nice to have; a drive that refuses them must not fail the backup.
         try? fm.setAttributes([.creationDate: creationDate, .modificationDate: modificationDate],
                               ofItemAtPath: destURL.path)
         return size
     }
 
     nonisolated private static func writeResourceToFile(_ resource: PHAssetResource, to url: URL) async throws {
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let options = PHAssetResourceRequestOptions()
-            options.isNetworkAccessAllowed = true  // lets iOS fetch originals kept in iCloud
+            options.isNetworkAccessAllowed = true // fetches originals kept in iCloud if needed
 
             PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
                 if let error = error {

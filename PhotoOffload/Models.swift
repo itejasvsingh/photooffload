@@ -11,13 +11,36 @@ struct LedgerEntry: Codable, Hashable {
     let backedUpAt: Date
     let folderName: String
     let fileNumber: Int
-    
+    /// Relative path from the drive root (e.g. "2026/December/01DEC.heic").
+    /// Optional so entries written by earlier versions still decode cleanly.
+    let relativePath: String?
+
+    init(
+        originalFilename: String,
+        creationDateMs: Int64,
+        fileSize: Int64,
+        localIdentifier: String,
+        backedUpAt: Date,
+        folderName: String,
+        fileNumber: Int,
+        relativePath: String? = nil
+    ) {
+        self.originalFilename = originalFilename
+        self.creationDateMs = creationDateMs
+        self.fileSize = fileSize
+        self.localIdentifier = localIdentifier
+        self.backedUpAt = backedUpAt
+        self.folderName = folderName
+        self.fileNumber = fileNumber
+        self.relativePath = relativePath
+    }
+
     var key: String {
         BackupNaming.ledgerKey(originalFilename: originalFilename, creationDateMs: creationDateMs)
     }
 }
 
-// MARK: - Results
+// MARK: - Results & Models
 
 struct FailedItem: Identifiable {
     let id: String
@@ -46,6 +69,22 @@ struct AssetGroup {
     var assets: [PHAsset]
 }
 
+struct ScanResult {
+    let allAssets: [PHAsset]
+    let pending: [PHAsset]
+    let uploaded: [PHAsset]
+    let uploadedKeys: Set<String>
+
+    var libraryCount: Int { allAssets.count }
+    var pendingPhotosCount: Int { pending.filter { $0.mediaType == .image }.count }
+    var pendingVideosCount: Int { pending.filter { $0.mediaType == .video }.count }
+}
+
+struct BackupOutcome {
+    let entry: LedgerEntry
+    let bytes: Int64
+}
+
 enum BackupError: LocalizedError {
     case driveNotConnected
     case permissionDenied
@@ -53,7 +92,7 @@ enum BackupError: LocalizedError {
     case writeFailed(String)
     case verificationFailed
     case noSpace
-    
+
     var errorDescription: String? {
         switch self {
         case .driveNotConnected: return "External drive not connected"
@@ -65,6 +104,8 @@ enum BackupError: LocalizedError {
         }
     }
 }
+
+// MARK: - Settings
 
 @MainActor
 final class AppSettings: ObservableObject {
@@ -81,7 +122,7 @@ final class AppSettings: ObservableObject {
     @Published var includeEditedVersions: Bool {
         didSet { UserDefaults.standard.set(includeEditedVersions, forKey: Keys.includeEditedVersions) }
     }
-    
+
     @Published var manualSelectionMode: Bool {
         didSet { UserDefaults.standard.set(manualSelectionMode, forKey: Keys.manualSelectionMode) }
     }
@@ -93,45 +134,79 @@ final class AppSettings: ObservableObject {
     }
 }
 
-// MARK: - Naming (pure functions, unit tested)
+// MARK: - Naming (YYYY / Month / DDMMM)
 
 enum BackupNaming {
-    static let monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    static let shortMonthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    static let monthNames = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    ]
+    static let shortMonthNames = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+        "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+    ]
 
     static func ledgerKey(originalFilename: String, creationDateMs: Int64) -> String {
-        return originalFilename + "|" + String(creationDateMs)
+        return "\(originalFilename)|\(creationDateMs)"
     }
 
     static func creationMs(_ date: Date) -> Int64 {
         return Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
+    /// Two-level folder path: Year / Full Month Name (e.g. "2026/December")
     static func folderName(for date: Date, timeZone: TimeZone = .current) -> String {
         let c = components(date, timeZone)
         let year = c.year ?? 1970
-        let month = c.month ?? 1
-        return String(year) + "/" + monthNames[(month - 1)]
+        let month = max(1, min(12, c.month ?? 1))
+        return "\(year)/\(monthNames[month - 1])"
     }
 
+    /// File date stem in uppercase DDMMM format (e.g. "01DEC")
     static func datePrefix(for date: Date, timeZone: TimeZone = .current) -> String {
         let c = components(date, timeZone)
-        let day = c.day ?? 1
-        let month = c.month ?? 1
-        return String(format: "%02d%@", day, shortMonthNames[(month - 1)])
+        let day = max(1, min(31, c.day ?? 1))
+        let month = max(1, min(12, c.month ?? 1))
+        return String(format: "%02d%@", day, shortMonthNames[month - 1])
     }
 
+    /// Formats the filename using DDMMM rules:
+    /// - 1st file on that day: `01DEC.heic` (or `01DEC_edited.heic`)
+    /// - 2nd+ file on that day: `01DEC_02.heic`, `01DEC_03.mov` (prevents overwriting)
     static func fileName(datePrefix: String, number: Int, suffix: String = "", ext: String) -> String {
-        let base = datePrefix + " - " + String(format: "%03d", number) + suffix
-        return ext.isEmpty ? base : base + "." + ext
+        let indexPart = number <= 1 ? "" : String(format: "_%02d", number)
+        let base = "\(datePrefix)\(indexPart)\(suffix)"
+        return ext.isEmpty ? base : "\(base).\(ext)"
     }
 
-    static func existingNumber(inFileName name: String) -> Int? {
-        let regex = try! NSRegularExpression(pattern: "^.* - (\\d{3,})(?:_edited)?\\.\\w+$")
-        let range = NSRange(location: 0, length: name.utf16.count)
-        if let match = regex.firstMatch(in: name, options: [], range: range),
-           let range = Range(match.range(at: 1), in: name) {
-            return Int(name[range])
+    /// Extracts the sequence number for a specific DDMMM prefix inside a month folder.
+    /// Recognizes:
+    /// - `01DEC.heic` / `01DEC_edited.heic` -> 1
+    /// - `01DEC_02.mov` / `01DEC_02_edited.heic` -> 2
+    /// - Legacy `01DEC - 003.heic` -> 3
+    static func existingNumber(inFileName name: String, forDatePrefix prefix: String) -> Int? {
+        let stem = (name as NSString).deletingPathExtension
+        let cleaned = stem.hasSuffix("_edited")
+            ? String(stem.dropLast("_edited".count))
+            : stem
+
+        let upperCleaned = cleaned.uppercased()
+        let upperPrefix = prefix.uppercased()
+
+        if upperCleaned == upperPrefix {
+            return 1
+        }
+        if upperCleaned.hasPrefix(upperPrefix + "_") {
+            let remainder = upperCleaned.dropFirst(upperPrefix.count + 1)
+            if let num = Int(remainder), num >= 1 {
+                return num
+            }
+        }
+        if upperCleaned.hasPrefix(upperPrefix + " - ") {
+            let remainder = upperCleaned.dropFirst(upperPrefix.count + 3)
+            if let num = Int(remainder), num >= 1 {
+                return num
+            }
         }
         return nil
     }
@@ -164,10 +239,15 @@ enum LedgerCoding {
 // MARK: - Photo library helpers
 
 enum PhotoLibrary {
-    static func fetchAllAssets() -> [PHAsset] {
+    /// Fetches both Photos and Videos sorted chronologically (oldest first for backup).
+    static func fetchAllAssets(newestFirst: Bool = false) -> [PHAsset] {
         let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
-        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: !newestFirst)]
+        options.predicate = NSPredicate(
+            format: "mediaType == %d OR mediaType == %d",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue
+        )
         let result = PHAsset.fetchAssets(with: options)
         var assets: [PHAsset] = []
         assets.reserveCapacity(result.count)
@@ -182,20 +262,4 @@ enum PhotoLibrary {
     static func primaryResource(of asset: PHAsset) -> PHAssetResource? {
         return PHAssetResource.assetResources(for: asset).first { $0.type == .photo || $0.type == .video }
     }
-}
-
-struct ScanResult {
-    let pending: [PHAsset]
-    let libraryCount: Int
-}
-
-struct BackupOutcome {
-    let entry: LedgerEntry
-    let bytes: Int64
-}
-
-struct FailedItem: Identifiable {
-    let id: String
-    let name: String
-    let reason: String
 }

@@ -11,13 +11,12 @@ struct ContentView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
+    @State private var showMediaPicker = false
     @State private var showDeleteConfirmation = false
     @State private var photoAccessMessage: String?
     @State private var deleteMessage: String?
 
     init() {
-        // Everything is created once, here, and shared. The engine and the
-        // settings screen both receive this SAME settings object.
         let settings = AppSettings()
         let drive = DriveManager()
         let ledger = LedgerManager(driveManager: drive)
@@ -36,7 +35,7 @@ struct ContentView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         driveStatusCard
-                        newItemsCard
+                        syncStatusCard
                         actionButtons
 
                         if backupEngine.isRunning || backupEngine.lastResult != nil {
@@ -65,6 +64,15 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(settings: settings)
             }
+            .sheet(isPresented: $showMediaPicker) {
+                MediaPickerView(
+                    ledgerManager: ledgerManager,
+                    isDriveConnected: driveManager.status.isConnected
+                ) { selectedAssets in
+                    deleteMessage = nil
+                    backupEngine.startManualBackup(assets: selectedAssets)
+                }
+            }
             .fileImporter(
                 isPresented: $driveManager.isPickingFolder,
                 allowedContentTypes: [.folder],
@@ -72,13 +80,17 @@ struct ContentView: View {
             ) { result in
                 if case .success(let urls) = result, let url = urls.first {
                     driveManager.handlePickedFolder(url)
+                    Task { await ledgerManager.syncAndRefresh() }
                 }
             }
             .task {
                 await prepareLibrary()
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active && !backupEngine.isRunning { driveManager.refresh() }
+                if phase == .active && !backupEngine.isRunning {
+                    driveManager.refresh()
+                    Task { await ledgerManager.syncAndRefresh() }
+                }
             }
             .animation(.spring(duration: 0.35), value: backupEngine.isRunning)
             .animation(.spring(duration: 0.35), value: backupEngine.lastResult != nil)
@@ -153,57 +165,90 @@ struct ContentView: View {
         }
     }
 
-    private var newItemsCard: some View {
+    private var syncStatusCard: some View {
         Card {
-            HStack(spacing: 14) {
-                IconBadge(
-                    systemName: ledgerManager.pendingCount == 0 ? "checkmark.circle.fill" : "photo.stack.fill",
-                    tint: ledgerManager.pendingCount == 0 ? .green : .blue
-                )
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    IconBadge(
+                        systemName: ledgerManager.pendingCount == 0 ? "checkmark.circle.fill" : "photo.stack.fill",
+                        tint: ledgerManager.pendingCount == 0 ? .green : .blue
+                    )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("New to back up")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("New to upload")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
 
-                    if ledgerManager.isLoading || ledgerManager.isScanning {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Scanning library…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                        if ledgerManager.isLoading || ledgerManager.isScanning {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Checking drive & library…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 2)
+                        } else {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(ledgerManager.pendingCount.map { "\($0)" } ?? "—")
+                                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                                    .contentTransition(.numericText())
+
+                                if let pending = ledgerManager.pendingCount, pending > 0 {
+                                    Text("(\(ledgerManager.pendingPhotosCount) photos, \(ledgerManager.pendingVideosCount) videos)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
-                        .padding(.top, 2)
-                    } else {
-                        Text(ledgerManager.pendingCount.map { "\($0)" } ?? "—")
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                            .contentTransition(.numericText())
                     }
 
-                    if let message = photoAccessMessage {
-                        Text(message)
-                            .font(.caption2)
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+
+                    Button {
+                        Task { await ledgerManager.syncAndRefresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.footnote.weight(.semibold))
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(ledgerManager.isLoading || ledgerManager.isScanning || backupEngine.isRunning)
                 }
 
-                Spacer(minLength: 0)
+                Divider()
+
+                HStack {
+                    Label("\(ledgerManager.uploadedCount) already on drive", systemImage: "checkmark.seal.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                    Spacer()
+                    Text("Format: YYYY / Month / DDMMM")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let message = photoAccessMessage {
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
 
     private var actionButtons: some View {
         VStack(spacing: 10) {
+            // Option 1: Auto-Sync (uploads all new photos & videos automatically)
             Button {
                 deleteMessage = nil
-                backupEngine.startBackup()
+                backupEngine.startAutoBackup()
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 17, weight: .semibold))
-                    Text(backupEngine.isRunning ? "Backing up…" : "Back up now")
+                    Text(autoBackupButtonTitle)
                         .font(.system(size: 17, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -212,15 +257,32 @@ struct ContentView: View {
             .foregroundStyle(.white)
             .background(
                 LinearGradient(
-                    colors: (backupEngine.isRunning || !driveManager.status.isConnected)
+                    colors: (backupEngine.isRunning || !driveManager.status.isConnected || (ledgerManager.pendingCount ?? 0) == 0)
                         ? [Color.gray.opacity(0.5), Color.gray.opacity(0.45)]
                         : [Color.blue, Color.blue.opacity(0.78)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
                 ),
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
-            .shadow(color: .blue.opacity(driveManager.status.isConnected && !backupEngine.isRunning ? 0.25 : 0), radius: 12, y: 6)
-            .disabled(backupEngine.isRunning || !driveManager.status.isConnected)
+            .shadow(color: .blue.opacity(driveManager.status.isConnected && !backupEngine.isRunning && (ledgerManager.pendingCount ?? 0) > 0 ? 0.25 : 0), radius: 12, y: 6)
+            .disabled(backupEngine.isRunning || !driveManager.status.isConnected || (ledgerManager.pendingCount ?? 0) == 0)
+
+            // Option 2: Browse & Select manually inside the app
+            Button {
+                showMediaPicker = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.grid.2x2.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Browse & Select Photos / Videos")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+            }
+            .foregroundStyle(.blue)
+            .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .disabled(backupEngine.isRunning || ledgerManager.allAssets.isEmpty)
 
             if backupEngine.isRunning {
                 Button {
@@ -246,6 +308,19 @@ struct ContentView: View {
                     .padding(.top, 2)
             }
         }
+    }
+
+    private var autoBackupButtonTitle: String {
+        if backupEngine.isRunning {
+            return "Backing up…"
+        }
+        if let count = ledgerManager.pendingCount {
+            if count == 0 {
+                return "Everything is backed up"
+            }
+            return "Auto Sync \(count) New Item\(count == 1 ? "" : "s")"
+        }
+        return "Auto Sync All New"
     }
 
     private var progressSection: some View {
@@ -295,7 +370,6 @@ struct ContentView: View {
                         .tint(.primary)
                     }
 
-                    // Only items whose files were ALL copied and verified are ever offered.
                     if settings.deleteAfterBackup && !backupEngine.verifiedAssets.isEmpty {
                         Button {
                             showDeleteConfirmation = true
@@ -351,6 +425,7 @@ struct ContentView: View {
                 if success {
                     deleteMessage = "Deleted \(count) items. They stay in Recently Deleted for 30 days."
                     backupEngine.clearVerified()
+                    await ledgerManager.refreshPending()
                 } else {
                     deleteMessage = "Nothing was deleted" + (reason.map { ": \($0)" } ?? ".")
                 }
@@ -361,7 +436,6 @@ struct ContentView: View {
 
 // MARK: - Shared UI pieces
 
-/// Soft, subtly tinted backdrop instead of a flat system background.
 private struct AppBackground: View {
     var body: some View {
         LinearGradient(
@@ -375,7 +449,6 @@ private struct AppBackground: View {
     }
 }
 
-/// Rounded, lightly elevated container used for every card on the main screen.
 private struct Card<Content: View>: View {
     @ViewBuilder var content: Content
 
@@ -392,7 +465,6 @@ private struct Card<Content: View>: View {
     }
 }
 
-/// Circular colored icon badge used in place of a bare SF Symbol.
 private struct IconBadge: View {
     let systemName: String
     let tint: Color
@@ -415,7 +487,6 @@ private struct StatusDot: View {
     }
 }
 
-/// Thin rounded progress track with an animated fill.
 private struct ProgressBar: View {
     let value: Double
 

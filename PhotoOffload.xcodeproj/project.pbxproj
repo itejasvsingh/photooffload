@@ -11,6 +11,7 @@
 		1A0728D4B0D82619A165B14B /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1F9CF510D753E6DABF6C69 /* ContentView.swift */; };
 		69CC31E51489DF344481B7DA /* PhotoOffloadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F84C35D7C54F803DE0C028C /* PhotoOffloadApp.swift */; };
 		A10AF25964ECF1D4563E235F /* DriveManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35363B35BD43D57CFCC3354C /* DriveManager.swift */; };
+		A6CDE7370387FE7195BFAFCD /* MediaPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B269E7FA0ECFD585A70D98E /* MediaPickerView.swift */; };
 		B32496ABE61EE6C20C29D2A8 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AD751B9E51E2F6E040FAEB /* Models.swift */; };
 		CD124FF4EF17E392A3FCEBDF /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9C070F00AC2C1703D5B502E /* SettingsView.swift */; };
 		EA2E419222AFCABC6A75A557 /* LedgerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF5BCDAE5D989305E69557B8 /* LedgerManager.swift */; };
@@ -31,6 +32,7 @@
 		02AF85A296E5859A68D47C21 /* BackupEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupEngine.swift; sourceTree = "<group>"; };
 		1F84C35D7C54F803DE0C028C /* PhotoOffloadApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoOffloadApp.swift; sourceTree = "<group>"; };
 		35363B35BD43D57CFCC3354C /* DriveManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveManager.swift; sourceTree = "<group>"; };
+		4B269E7FA0ECFD585A70D98E /* MediaPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPickerView.swift; sourceTree = "<group>"; };
 		87A77ED2B9AD5FA8E9DBAA48 /* PhotoOffloadTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PhotoOffloadTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB1F9CF510D753E6DABF6C69 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		BF5BCDAE5D989305E69557B8 /* LedgerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerManager.swift; sourceTree = "<group>"; };
@@ -51,6 +53,7 @@
 				35363B35BD43D57CFCC3354C /* DriveManager.swift */,
 				FE1354D3CA297BD1F866BDED /* Info.plist */,
 				BF5BCDAE5D989305E69557B8 /* LedgerManager.swift */,
+				4B269E7FA0ECFD585A70D98E /* MediaPickerView.swift */,
 				D4AD751B9E51E2F6E040FAEB /* Models.swift */,
 				EC9501BBFEA761D7F95BED6B /* PhotoOffload.entitlements */,
 				1F84C35D7C54F803DE0C028C /* PhotoOffloadApp.swift */,
@@ -171,6 +174,7 @@
 				1A0728D4B0D82619A165B14B /* ContentView.swift in Sources */,
 				A10AF25964ECF1D4563E235F /* DriveManager.swift in Sources */,
 				EA2E419222AFCABC6A75A557 /* LedgerManager.swift in Sources */,
+				A6CDE7370387FE7195BFAFCD /* MediaPickerView.swift in Sources */,
 				B32496ABE61EE6C20C29D2A8 /* Models.swift in Sources */,
 				69CC31E51489DF344481B7DA /* PhotoOffloadApp.swift in Sources */,
 				CD124FF4EF17E392A3FCEBDF /* SettingsView.swift in Sources */,
