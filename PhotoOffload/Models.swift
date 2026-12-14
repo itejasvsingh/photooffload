@@ -187,20 +187,6 @@ enum PhotoLibrary {
     }
 }
 
-// MARK: - Ledger Manager Types
-
-struct ScanResult {
-    let pending: [PHAsset]
-    let libraryCount: Int
-}
-
-struct BackupOutcome {
-    let entry: LedgerEntry
-    let bytes: Int64
-}
-
-struct FailedItem: Identifiable {
-    let id: String
-    let name: String
-    let reason: String
-}
+// Note: ScanResult lives in LedgerManager.swift, BackupOutcome in BackupEngine.swift,
+// and FailedItem above in this file's "Results" section. They are declared exactly
+// once each; do not re-add them here.
