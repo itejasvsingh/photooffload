@@ -30,9 +30,42 @@ struct DriveStatus {
     var errorMessage: String?
 }
 
-struct AppSettings {
-    var deleteAfterBackup: Bool = false
-    var includeEditedVersions: Bool = false
+@MainActor
+final class AppSettings: ObservableObject {
+    @Published var deleteAfterBackup: Bool = false
+    @Published var includeEditedVersions: Bool = false
+    
+    private let defaultsKey = "PhotoOffloadAppSettings"
+    
+    init() {
+        load()
+    }
+    
+    func load() {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey) else { return }
+        do {
+            let decoded = try JSONDecoder().decode(SettingsData.self, from: data)
+            deleteAfterBackup = decoded.deleteAfterBackup
+            includeEditedVersions = decoded.includeEditedVersions
+        } catch {
+            // Ignore decode errors, use defaults
+        }
+    }
+    
+    func save() {
+        let data = SettingsData(deleteAfterBackup: deleteAfterBackup, includeEditedVersions: includeEditedVersions)
+        do {
+            let encoded = try JSONEncoder().encode(data)
+            UserDefaults.standard.set(encoded, forKey: defaultsKey)
+        } catch {
+            // Ignore save errors
+        }
+    }
+    
+    private struct SettingsData: Codable {
+        let deleteAfterBackup: Bool
+        let includeEditedVersions: Bool
+    }
 }
 
 struct AssetGroup {

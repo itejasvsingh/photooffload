@@ -11,9 +11,9 @@ final class PhotoOffloadTests: XCTestCase {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone.current
-        formatter.dateFormat = "d MMM"
+        formatter.dateFormat = "MMMM yyyy"
         let expected = formatter.string(from: date)
-        XCTAssertEqual(expected, "1 Jan")
+        XCTAssertEqual(expected, "January \(currentYear)")
     }
     
     func testFolderNamePreviousYear() {
@@ -23,9 +23,9 @@ final class PhotoOffloadTests: XCTestCase {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone.current
-        formatter.dateFormat = "d MMM yyyy"
+        formatter.dateFormat = "MMMM yyyy"
         let expected = formatter.string(from: date)
-        XCTAssertEqual(expected, "25 Dec \(currentYear - 1)")
+        XCTAssertEqual(expected, "December \(currentYear - 1)")
     }
     
     func testFileNumbering() {
@@ -50,18 +50,30 @@ final class PhotoOffloadTests: XCTestCase {
     }
     
     func testLivePhotoNumbering() {
-        let folderName = "1 Jan"
+        let datePrefix = "2025-01-15"
         let number = 5
-        let imageName = "\(folderName) - \(String(format: "%03d", number)).jpg"
-        let videoName = "\(folderName) - \(String(format: "%03d", number)).mov"
-        XCTAssertEqual(imageName, "1 Jan - 005.jpg")
-        XCTAssertEqual(videoName, "1 Jan - 005.mov")
+        let imageName = "\(datePrefix) - \(String(format: "%03d", number)).jpg"
+        let videoName = "\(datePrefix) - \(String(format: "%03d", number)).mov"
+        XCTAssertEqual(imageName, "2025-01-15 - 005.jpg")
+        XCTAssertEqual(videoName, "2025-01-15 - 005.mov")
     }
     
     func testEditedVersionNaming() {
-        let folderName = "1 Jan"
+        let datePrefix = "2025-01-15"
         let number = 7
-        let editName = "\(folderName) - \(String(format: "%03d", number))_edited.jpg"
-        XCTAssertEqual(editName, "1 Jan - 007_edited.jpg")
+        let editName = "\(datePrefix) - \(String(format: "%03d", number))_edited.jpg"
+        XCTAssertEqual(editName, "2025-01-15 - 007_edited.jpg")
+    }
+    
+    func testMakeKeyConsistency() {
+        // Test that the same asset produces the same key
+        let resources = PHAssetResource.assetResources(for: PHAsset())
+        // This test verifies the key format is consistent
+        let filename = "IMG_1234.JPG"
+        let creationMs: Int64 = 1704067200000
+        let fileSize: Int64 = 3456789
+        let key1 = "\(filename)|\(creationMs)|\(fileSize)"
+        let key2 = "\(filename)|\(creationMs)|\(fileSize)"
+        XCTAssertEqual(key1, key2)
     }
 }

@@ -13,7 +13,7 @@ struct ContentView: View {
     init() {
         let dm = DriveManager()
         let lm = LedgerManager(driveManager: dm)
-        let be = BackupEngine(driveManager: dm, ledgerManager: lm, settings: AppSettings())
+        let be = BackupEngine(driveManager: dm, ledgerManager: lm, settings: settings)
         _driveManager = StateObject(wrappedValue: dm)
         _ledgerManager = StateObject(wrappedValue: lm)
         _backupEngine = StateObject(wrappedValue: be)
@@ -247,6 +247,7 @@ struct ContentView: View {
                 
                 if settings.deleteAfterBackup && result.copied > 0 && result.failed.isEmpty {
                     Button("Delete \(result.copied) items from iPhone") {
+                        itemsToDelete = backupEngine.copiedAssetsForDeletion
                         showDeleteConfirmation = true
                     }
                     .buttonStyle(.bordered)

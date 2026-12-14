@@ -13,6 +13,7 @@ final class BackupEngine: ObservableObject {
     @Published private(set) var errorMessage: String?
     
     private var stopRequested = false
+    private var copiedAssets: [PHAsset] = []
     private let driveManager: DriveManager
     private let ledgerManager: LedgerManager
     private let settings: AppSettings
@@ -30,11 +31,24 @@ final class BackupEngine: ObservableObject {
             return
         }
         
+        // Check free space
+        let pendingAssets = fetchAllAssets().filter { !ledgerManager.isBackedUp(key: makeKey(for: $0)) }
+        let pendingSize = pendingAssets.compactMap { asset in
+            PHAssetResource.assetResources(for: asset).first?.value(forKey: "fileSize") as? Int64
+        }.reduce(0, +)
+        
+        if let freeSpace = driveManager.status.freeSpace, freeSpace < pendingSize {
+            errorMessage = "Not enough free space on drive. Need \(ByteCountFormatter.string(fromByteCount: pendingSize, countStyle: .file)), have \(driveManager.formatFreeSpace())"
+            return
+        }
+        
         isRunning = true
         stopRequested = false
         progress = 0
         processedCount = 0
         errorMessage = nil
+        copiedAssets = []
+        UIApplication.shared.isIdleTimerDisabled = true
         
         Task {
             await performBackup()
@@ -45,6 +59,10 @@ final class BackupEngine: ObservableObject {
         stopRequested = true
     }
     
+    var copiedAssetsForDeletion: [PHAsset] {
+        copiedAssets
+    }
+    
     private func performBackup() async {
         do {
             let result = await backupAllAssets()
@@ -52,12 +70,14 @@ final class BackupEngine: ObservableObject {
                 self.lastResult = result
                 self.isRunning = false
                 self.driveManager.finishBackup()
+                UIApplication.shared.isIdleTimerDisabled = false
             }
         } catch {
             await MainActor.run {
                 self.errorMessage = error.localizedDescription
                 self.isRunning = false
                 self.driveManager.finishBackup()
+                UIApplication.shared.isIdleTimerDisabled = false
             }
         }
     }
@@ -76,11 +96,27 @@ final class BackupEngine: ObservableObject {
         var failed: [(PHAsset, String)] = []
         var bytesCopied: Int64 = 0
         var newEntries: [LedgerEntry] = []
+        var copiedAssets: [PHAsset] = []
         
         for group in groups {
             if stopRequested { break }
             
-            let folderURL = try await ensureFolderExists(group.folderName)
+            // Try to create folder, if it fails record failure for this group and continue
+            let folderURL: URL
+            do {
+                folderURL = try await ensureFolderExists(group.folderName)
+            } catch {
+                // Record failure for all assets in this group
+                for asset in group.assets {
+                    if ledgerManager.isBackedUp(key: makeKey(for: asset)) {
+                        skipped += 1
+                        continue
+                    }
+                    failed.append((asset, "Failed to create folder: \(error.localizedDescription)"))
+                }
+                continue
+            }
+            
             let existingNumbers = getExistingFileNumbers(in: folderURL)
             var nextNumber = (existingNumbers.max() ?? 0) + 1
             
@@ -93,7 +129,7 @@ final class BackupEngine: ObservableObject {
                     self.progress = Double(self.processedCount) / Double(self.totalCount)
                 }
                 
-                let key = ledgerManager.makeKey(for: asset)
+                let key = makeKey(for: asset)
                 if ledgerManager.isBackedUp(key: key) {
                     skipped += 1
                     continue
@@ -102,29 +138,44 @@ final class BackupEngine: ObservableObject {
                 do {
                     let (entry, size) = try await backupAsset(asset, to: folderURL, number: nextNumber, folderName: group.folderName)
                     newEntries.append(entry)
+                    copiedAssets.append(asset)
                     bytesCopied += size
                     copied += 1
                     nextNumber += 1
+                    
+                    // Save ledger every 25 files
+                    if newEntries.count % 25 == 0 {
+                        ledgerManager.addEntries(newEntries)
+                        newEntries.removeAll()
+                        await ledgerManager.saveToDrive()
+                    }
                 } catch {
                     failed.append((asset, error.localizedDescription))
                 }
             }
         }
         
+        // Save remaining entries
         if !newEntries.isEmpty {
             ledgerManager.addEntries(newEntries)
             await ledgerManager.saveToDrive()
         }
         
+        // Save final ledger to drive
+        await ledgerManager.saveToDrive()
+        
+        // Store copied assets for potential deletion
+        self.copiedAssets = copiedAssets
+        
         return BackupResult(
             totalItems: totalCount,
-            copied: copied,
+            copied: copiedAssets.count,
             skipped: skipped,
             failed: failed,
             bytesCopied: bytesCopied
         )
     }
-    
+
     private func fetchAllAssets() -> [PHAsset] {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
@@ -161,16 +212,7 @@ final class BackupEngine: ObservableObject {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone.current
-        
-        let calendar = Calendar.current
-        let isCurrentYear = calendar.component(.year, from: date) == calendar.component(.year, from: Date())
-        
-        if isCurrentYear {
-            formatter.dateFormat = "d MMM"
-        } else {
-            formatter.dateFormat = "d MMM yyyy"
-        }
-        
+        formatter.dateFormat = "MMMM yyyy"
         return formatter.string(from: date)
     }
     
@@ -207,6 +249,18 @@ final class BackupEngine: ObservableObject {
         }
     }
     
+    private func makeKey(for asset: PHAsset) -> String {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let primaryResource = resources.first(where: { $0.type == .photo || $0.type == .video }) else {
+            return ""
+        }
+        let originalFilename = primaryResource.originalFilename
+        let creationDate = asset.creationDate ?? Date()
+        let creationMs = Int64(creationDate.timeIntervalSince1970 * 1000)
+        let fileSize = primaryResource.value(forKey: "fileSize") as? Int64 ?? 0
+        return "\(originalFilename)|\(creationMs)|\(fileSize)"
+    }
+    
     private func backupAsset(_ asset: PHAsset, to folderURL: URL, number: Int, folderName: String) async throws -> (LedgerEntry, Int64) {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let primaryResource = resources.first(where: { $0.type == .photo || $0.type == .video }) else {
@@ -218,7 +272,13 @@ final class BackupEngine: ObservableObject {
         let utType = UTType(filenameExtension: fileExtension) ?? .data
         let _ = utType.preferredMIMEType ?? "application/octet-stream"
         
-        let fileName = "\(folderName) - \(String(format: "%03d", number)).\(fileExtension)"
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.timeZone = TimeZone.current
+        dateFormatter.dateFormat = "yyyy-MM-dd"
+        let datePrefix = dateFormatter.string(from: asset.creationDate ?? Date())
+        
+        let fileName = "\(datePrefix) - \(String(format: "%03d", number)).\(fileExtension)"
         let destURL = folderURL.appendingPathComponent(fileName)
         let partialURL = destURL.appendingPathExtension("partial")
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".\(fileExtension)")
@@ -246,31 +306,61 @@ final class BackupEngine: ObservableObject {
         
         try preserveDates(creationDate: creationDate, modificationDate: asset.modificationDate ?? creationDate, at: destURL)
         
+        // Handle Live Photo paired video
         if asset.mediaSubtypes.contains(.photoLive) {
             if let videoResource = resources.first(where: { $0.type == .pairedVideo }) {
                 let videoExtension = "mov"
-                let videoFileName = "\(folderName) - \(String(format: "%03d", number)).\(videoExtension)"
+                let videoFileName = "\(datePrefix) - \(String(format: "%03d", number)).\(videoExtension)"
                 let videoDestURL = folderURL.appendingPathComponent(videoFileName)
                 let videoPartialURL = videoDestURL.appendingPathExtension("partial")
                 let videoTempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".\(videoExtension)")
                 
                 try await writeResourceToFile(videoResource, to: videoTempURL)
+                
+                let videoAttrs = try FileManager.default.attributesOfItem(atPath: videoTempURL.path)
+                let videoSize = videoAttrs[.size] as? Int64 ?? 0
+                
                 try FileManager.default.copyItem(at: videoTempURL, to: videoPartialURL)
+                
+                let videoPartialAttrs = try FileManager.default.attributesOfItem(atPath: videoPartialURL.path)
+                let videoPartialSize = videoPartialAttrs[.size] as? Int64 ?? 0
+                
+                if videoPartialSize != videoSize {
+                    try? FileManager.default.removeItem(at: videoPartialURL)
+                    try? FileManager.default.removeItem(at: videoTempURL)
+                    throw BackupError.verificationFailed
+                }
+                
                 try FileManager.default.moveItem(at: videoPartialURL, to: videoDestURL)
                 try preserveDates(creationDate: creationDate, modificationDate: asset.modificationDate ?? creationDate, at: videoDestURL)
             }
         }
         
+        // Handle edited version
         if settings.includeEditedVersions, asset.mediaType == .image {
             if let editResource = resources.first(where: { $0.type == .fullSizePhoto }) {
                 let editExtension = (editResource.originalFilename as NSString).pathExtension.lowercased()
-                let editFileName = "\(folderName) - \(String(format: "%03d", number))_edited.\(editExtension)"
+                let editFileName = "\(datePrefix) - \(String(format: "%03d", number))_edited.\(editExtension)"
                 let editDestURL = folderURL.appendingPathComponent(editFileName)
                 let editPartialURL = editDestURL.appendingPathExtension("partial")
                 let editTempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".\(editExtension)")
                 
                 try await writeResourceToFile(editResource, to: editTempURL)
+                
+                let editAttrs = try FileManager.default.attributesOfItem(atPath: editTempURL.path)
+                let editSize = editAttrs[.size] as? Int64 ?? 0
+                
                 try FileManager.default.copyItem(at: editTempURL, to: editPartialURL)
+                
+                let editPartialAttrs = try FileManager.default.attributesOfItem(atPath: editPartialURL.path)
+                let editPartialSize = editPartialAttrs[.size] as? Int64 ?? 0
+                
+                if editPartialSize != editSize {
+                    try? FileManager.default.removeItem(at: editPartialURL)
+                    try? FileManager.default.removeItem(at: editTempURL)
+                    throw BackupError.verificationFailed
+                }
+                
                 try FileManager.default.moveItem(at: editPartialURL, to: editDestURL)
                 try preserveDates(creationDate: creationDate, modificationDate: asset.modificationDate ?? creationDate, at: editDestURL)
             }

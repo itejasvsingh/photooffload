@@ -26,7 +26,7 @@ final class DriveManager: ObservableObject {
         guard let url = url else { return }
         
         do {
-            let bookmarkData = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+            let bookmarkData = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
             UserDefaults.standard.set(bookmarkData, forKey: bookmarkKey)
             status.folderURL = url
             status.errorMessage = nil
@@ -43,7 +43,7 @@ final class DriveManager: ObservableObject {
         
         var isStale = false
         do {
-            let url = try URL(resolvingBookmarkData: bookmarkData, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale)
+            let url = try URL(resolvingBookmarkData: bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
             if isStale {
                 status.errorMessage = "Folder bookmark is stale, please re-select"
                 status.folderURL = nil

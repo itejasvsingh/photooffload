@@ -116,15 +116,15 @@ final class LedgerManager: ObservableObject {
     }
     
     func makeKey(for asset: PHAsset) -> String {
-        let filename = (asset.value(forKey: "filename") as? String) ?? "unknown"
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let primaryResource = resources.first(where: { $0.type == .photo || $0.type == .video }) else {
+            return ""
+        }
+        let originalFilename = primaryResource.originalFilename
         let creationDate = asset.creationDate ?? Date()
         let creationMs = Int64(creationDate.timeIntervalSince1970 * 1000)
+        let fileSize = primaryResource.value(forKey: "fileSize") as? Int64 ?? 0
         
-        var fileSize: Int64 = 0
-        if let resource = PHAssetResource.assetResources(for: asset).first {
-            fileSize = resource.value(forKey: "fileSize") as? Int64 ?? 0
-        }
-        
-        return "\(filename)|\(creationMs)|\(fileSize)"
+        return "\(originalFilename)|\(creationMs)|\(fileSize)"
     }
 }
