@@ -11,9 +11,7 @@ struct LedgerEntry: Codable, Hashable {
     let backedUpAt: Date
     let folderName: String
     let fileNumber: Int
-
-    /// The ONLY way a ledger key is built. Same function is used when scanning the
-    /// library and when recording a finished copy, so the two always match.
+    
     var key: String {
         BackupNaming.ledgerKey(originalFilename: originalFilename, creationDateMs: creationDateMs)
     }
@@ -28,10 +26,8 @@ struct FailedItem: Identifiable {
 }
 
 struct BackupResult {
-    /// Items that still needed backup when the run started.
     let totalItems: Int
     let copied: Int
-    /// Items already in the ledger (skipped).
     let skipped: Int
     let failed: [FailedItem]
     let bytesCopied: Int64
@@ -57,7 +53,7 @@ enum BackupError: LocalizedError {
     case writeFailed(String)
     case verificationFailed
     case noSpace
-
+    
     var errorDescription: String? {
         switch self {
         case .driveNotConnected: return "External drive not connected"
@@ -70,16 +66,14 @@ enum BackupError: LocalizedError {
     }
 }
 
-// MARK: - Settings
-
 @MainActor
 final class AppSettings: ObservableObject {
     private enum Keys {
         static let deleteAfterBackup = "PhotoOffload.deleteAfterBackup"
         static let includeEditedVersions = "PhotoOffload.includeEditedVersions"
+        static let manualSelectionMode = "PhotoOffload.manualSelectionMode"
     }
 
-    // didSet is not called while assigning inside init, so loading does not trigger a save.
     @Published var deleteAfterBackup: Bool {
         didSet { UserDefaults.standard.set(deleteAfterBackup, forKey: Keys.deleteAfterBackup) }
     }
@@ -87,51 +81,59 @@ final class AppSettings: ObservableObject {
     @Published var includeEditedVersions: Bool {
         didSet { UserDefaults.standard.set(includeEditedVersions, forKey: Keys.includeEditedVersions) }
     }
+    
+    @Published var manualSelectionMode: Bool {
+        didSet { UserDefaults.standard.set(manualSelectionMode, forKey: Keys.manualSelectionMode) }
+    }
 
     init() {
         deleteAfterBackup = UserDefaults.standard.bool(forKey: Keys.deleteAfterBackup)
         includeEditedVersions = UserDefaults.standard.bool(forKey: Keys.includeEditedVersions)
+        manualSelectionMode = UserDefaults.standard.bool(forKey: Keys.manualSelectionMode)
     }
 }
 
 // MARK: - Naming (pure functions, unit tested)
 
 enum BackupNaming {
-    private static let monthNames = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December"
-    ]
+    static let monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    static let shortMonthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 
     static func ledgerKey(originalFilename: String, creationDateMs: Int64) -> String {
-        "\(originalFilename)|\(creationDateMs)"
+        return originalFilename + "|" + String(creationDateMs)
     }
 
     static func creationMs(_ date: Date) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1000).rounded())
+        return Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
-    /// Monthly folder, e.g. "December 2026".
     static func folderName(for date: Date, timeZone: TimeZone = .current) -> String {
         let c = components(date, timeZone)
-        return "\(monthNames[(c.month ?? 1) - 1]) \(c.year ?? 1970)"
+        let year = c.year ?? 1970
+        let month = c.month ?? 1
+        return String(year) + "/" + monthNames[(month - 1)]
     }
 
-    /// File name prefix, e.g. "2026-12-14".
     static func datePrefix(for date: Date, timeZone: TimeZone = .current) -> String {
         let c = components(date, timeZone)
-        return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
+        let day = c.day ?? 1
+        let month = c.month ?? 1
+        return String(format: "%02d%@", day, shortMonthNames[(month - 1)])
     }
 
-    /// e.g. "2026-12-14 - 007.heic" or "2026-12-14 - 007_edited.jpg".
     static func fileName(datePrefix: String, number: Int, suffix: String = "", ext: String) -> String {
-        let base = "\(datePrefix) - \(String(format: "%03d", number))\(suffix)"
-        return ext.isEmpty ? base : "\(base).\(ext)"
+        let base = datePrefix + " - " + String(format: "%03d", number) + suffix
+        return ext.isEmpty ? base : base + "." + ext
     }
 
-    /// Reads the running number back out of a file name we created. Supports 4+ digits.
     static func existingNumber(inFileName name: String) -> Int? {
-        guard let match = name.firstMatch(of: #/^.* - (\d{3,})(?:_edited)?\.\w+$/#) else { return nil }
-        return Int(match.output.1)
+        let regex = try! NSRegularExpression(pattern: "^.* - (\\d{3,})(?:_edited)?\\.\\w+$")
+        let range = NSRange(location: 0, length: name.utf16.count)
+        if let match = regex.firstMatch(in: name, options: [], range: range),
+           let range = Range(match.range(at: 1), in: name) {
+            return Int(name[range])
+        }
+        return nil
     }
 
     private static func components(_ date: Date, _ timeZone: TimeZone) -> DateComponents {
@@ -141,7 +143,7 @@ enum BackupNaming {
     }
 }
 
-// MARK: - Ledger file format (JSON Lines: one entry per line, append-only)
+// MARK: - Ledger file format
 
 enum LedgerCoding {
     static func line(for entry: LedgerEntry) -> Data? {
@@ -165,11 +167,7 @@ enum PhotoLibrary {
     static func fetchAllAssets() -> [PHAsset] {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
-        options.predicate = NSPredicate(
-            format: "mediaType == %d OR mediaType == %d",
-            PHAssetMediaType.image.rawValue,
-            PHAssetMediaType.video.rawValue
-        )
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
         let result = PHAsset.fetchAssets(with: options)
         var assets: [PHAsset] = []
         assets.reserveCapacity(result.count)
@@ -177,16 +175,27 @@ enum PhotoLibrary {
         return assets
     }
 
-    /// Stable fallback so an asset with no date always gets the same key and folder.
     static func creationDate(of asset: PHAsset) -> Date {
-        asset.creationDate ?? Date(timeIntervalSince1970: 0)
+        return asset.creationDate ?? Date(timeIntervalSince1970: 0)
     }
 
     static func primaryResource(of asset: PHAsset) -> PHAssetResource? {
-        PHAssetResource.assetResources(for: asset).first { $0.type == .photo || $0.type == .video }
+        return PHAssetResource.assetResources(for: asset).first { $0.type == .photo || $0.type == .video }
     }
 }
 
-// Note: ScanResult lives in LedgerManager.swift, BackupOutcome in BackupEngine.swift,
-// and FailedItem above in this file's "Results" section. They are declared exactly
-// once each; do not re-add them here.
+struct ScanResult {
+    let pending: [PHAsset]
+    let libraryCount: Int
+}
+
+struct BackupOutcome {
+    let entry: LedgerEntry
+    let bytes: Int64
+}
+
+struct FailedItem: Identifiable {
+    let id: String
+    let name: String
+    let reason: String
+}

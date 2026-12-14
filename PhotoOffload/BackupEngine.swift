@@ -1,3 +1,4 @@
+
 import Foundation
 import Photos
 import UIKit
@@ -19,6 +20,8 @@ final class BackupEngine: ObservableObject {
     /// Assets whose every file was copied AND size-verified in the latest run.
     /// This is the only list the delete step is allowed to use.
     @Published private(set) var verifiedAssets: [PHAsset] = []
+    /// Assets selected for manual backup (when manualSelectionMode is enabled)
+    @Published var selectedAssets: [PHAsset] = []
 
     private var stopRequested = false
     private let driveManager: DriveManager
@@ -68,6 +71,22 @@ final class BackupEngine: ObservableObject {
         verifiedAssets = []
     }
 
+    func toggleAssetSelection(_ asset: PHAsset) {
+        if let index = selectedAssets.firstIndex(of: asset) {
+            selectedAssets.remove(at: index)
+        } else {
+            selectedAssets.append(asset)
+        }
+    }
+
+    func selectAllPending(_ assets: [PHAsset]) {
+        selectedAssets = assets
+    }
+
+    func clearSelection() {
+        selectedAssets.removeAll()
+    }
+
     // MARK: Run
 
     private func performBackup() async {
@@ -86,8 +105,17 @@ final class BackupEngine: ObservableObject {
             LedgerManager.scan(backedUp: snapshot)
         }.value
 
-        let pending = scan.pending
-        let skipped = scan.libraryCount - pending.count
+        let pending: [PHAsset]
+        if settings.manualSelectionMode {
+            pending = selectedAssets.filter { !ledgerManager.isBackedUp(key: makeKey(for: $0)) }
+        } else {
+            let scan = await Task.detached(priority: .userInitiated) {
+                LedgerManager.scan(backedUp: snapshot)
+            }.value
+            pending = scan.pending
+        }
+
+        let skipped = settings.manualSelectionMode ? 0 : (scan.libraryCount - pending.count)
         totalCount = pending.count
 
         if pending.isEmpty {
@@ -301,7 +329,7 @@ final class BackupEngine: ObservableObject {
     }
 
     nonisolated private static func writeResourceToFile(_ resource: PHAssetResource, to url: URL) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let options = PHAssetResourceRequestOptions()
             options.isNetworkAccessAllowed = true  // lets iOS fetch originals kept in iCloud
 
