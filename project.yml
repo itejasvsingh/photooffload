@@ -2,7 +2,7 @@ name: PhotoOffload
 options:
   bundleIdPrefix: com.yourname
   deploymentTarget:
-    iOS: "26.5"
+    iOS: "17.0"
   minimumXcodeVersion: "15.0"
   swiftVersion: "5.0"
 packages: {}
@@ -16,7 +16,7 @@ settings:
       - DEBUG
     GCC_PREPROCESSOR_DEFINITIONS:
       - DEBUG=1
-      - $(inherited)
+      - 
     ENABLE_TESTABILITY: YES
     CLANG_ANALYZER_NONNULL: YES
     CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION: YES
@@ -49,7 +49,7 @@ settings:
     GCC_WARN_UNINITIALIZED_AUTOS: YES
     GCC_WARN_UNUSED_FUNCTION: YES
     GCC_WARN_UNUSED_VARIABLE: YES
-    IPHONEOS_DEPLOYMENT_TARGET: 26.5
+    IPHONEOS_DEPLOYMENT_TARGET: 17.0
     MTL_FAST_MATH: YES
     ONLY_ACTIVE_ARCH: YES
     SDKROOT: iphoneos
@@ -60,7 +60,7 @@ settings:
     GCC_OPTIMIZATION_LEVEL: 0
     GCC_PREPROCESSOR_DEFINITIONS:
       - DEBUG=1
-      - $(inherited)
+      - 
     MTL_ENABLE_DEBUG_INFO: INCLUDE_SOURCE
     MTL_FAST_MATH: YES
     SWIFT_ACTIVE_COMPILATION_CONDITIONS:
@@ -68,7 +68,7 @@ settings:
     SWIFT_EMIT_LOC_STRINGS: YES
     SWIFT_OPTIMIZATION_LEVEL: "-Onone"
     SWIFT_VERSION: "5.0"
-    TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PhotoOffload.app/PhotoOffload"
+    TEST_HOST: "/PhotoOffload.app/PhotoOffload"
   release:
     DEBUG_INFORMATION_FORMAT: "dwarf-with-dsym"
     GCC_OPTIMIZATION_LEVEL: "s"
@@ -79,7 +79,7 @@ targets:
   PhotoOffload:
     type: application
     platform: iOS
-    deploymentTarget: "26.5"
+    deploymentTarget: "17.0"
     sources:
       - path: PhotoOffload
     resources:
@@ -96,7 +96,7 @@ targets:
   PhotoOffloadTests:
     type: bundle.unit-test
     platform: iOS
-    deploymentTarget: "26.5"
+    deploymentTarget: "17.0"
     sources:
       - path: PhotoOffloadTests
     settings:
@@ -106,6 +106,6 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
         TARGETED_DEVICE_FAMILY: "1,2"
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PhotoOffload.app/PhotoOffload"
+        TEST_HOST: "/PhotoOffload.app/PhotoOffload"
     dependencies:
       - target: PhotoOffload

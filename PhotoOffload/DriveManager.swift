@@ -1,30 +1,33 @@
 import Foundation
-import UniformTypeIdentifiers
 
 @MainActor
 final class DriveManager: ObservableObject {
     @Published private(set) var status = DriveStatus()
-    @Published private(set) var isPickingFolder = false
-    
+    @Published var isPickingFolder = false
+
     private let bookmarkKey = "SSDFolderBookmark"
-    private let ledgerFileName = ".photooffload_ledger.json"
-    
+    private let ledgerFileName = ".photooffload_ledger.jsonl"
+
     var ledgerURL: URL? {
         status.folderURL?.appendingPathComponent(ledgerFileName)
     }
-    
+
     init() {
         restoreBookmark()
     }
-    
+
     func pickFolder() {
         isPickingFolder = true
     }
-    
+
     func handlePickedFolder(_ url: URL?) {
         isPickingFolder = false
         guard let url = url else { return }
-        
+
+        stopAccessing()
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
         do {
             let bookmarkData = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
             UserDefaults.standard.set(bookmarkData, forKey: bookmarkKey)
@@ -35,59 +38,64 @@ final class DriveManager: ObservableObject {
         } catch {
             status.errorMessage = "Failed to save folder access: \(error.localizedDescription)"
             status.folderURL = nil
+            status.isConnected = false
         }
     }
-    
+
+    /// Called when the app becomes active again (e.g. after plugging the SSD in).
+    func refresh() {
+        stopAccessing()
+        restoreBookmark()
+    }
+
     func restoreBookmark() {
         guard let bookmarkData = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
-        
+
         var isStale = false
         do {
             let url = try URL(resolvingBookmarkData: bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
-            if isStale {
-                status.errorMessage = "Folder bookmark is stale, please re-select"
-                status.folderURL = nil
-                UserDefaults.standard.removeObject(forKey: bookmarkKey)
-                return
-            }
             status.folderURL = url
             startAccessing()
+            if isStale, status.isConnected,
+               let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                UserDefaults.standard.set(fresh, forKey: bookmarkKey)
+            }
             updateFreeSpace()
         } catch {
-            status.errorMessage = "Failed to restore folder access: \(error.localizedDescription)"
+            // Keep the saved bookmark: the SSD may simply be unplugged right now.
             status.folderURL = nil
-            UserDefaults.standard.removeObject(forKey: bookmarkKey)
+            status.isConnected = false
+            status.errorMessage = "SSD not found. Plug it in, or choose the folder again."
         }
     }
-    
+
     func startAccessing() {
         guard let url = status.folderURL else { return }
-        let success = url.startAccessingSecurityScopedResource()
-        status.isConnected = success
-        if !success {
-            status.errorMessage = "Could not access the selected folder"
-        }
+        let ok = url.startAccessingSecurityScopedResource()
+        status.isConnected = ok && FileManager.default.isReadableFile(atPath: url.path)
+        status.errorMessage = status.isConnected ? nil : "Cannot read the SSD folder. Check that the drive is plugged in."
     }
-    
+
     func stopAccessing() {
         status.folderURL?.stopAccessingSecurityScopedResource()
         status.isConnected = false
     }
-    
+
     func updateFreeSpace() {
         guard let url = status.folderURL else {
             status.freeSpace = nil
             return
         }
-        
-        do {
-            let values = try url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            status.freeSpace = values.volumeAvailableCapacityForImportantUsageKey.map { Int64($0) }
-        } catch {
-            status.freeSpace = nil
-        }
+        let values = try? url.resourceValues(forKeys: [
+            .volumeAvailableCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey
+        ])
+        let important = values?.volumeAvailableCapacityForImportantUsage ?? 0
+        let plain = Int64(values?.volumeAvailableCapacity ?? 0)
+        let best = important > 0 ? important : plain
+        status.freeSpace = best > 0 ? best : nil
     }
-    
+
     func formatFreeSpace() -> String {
         guard let bytes = status.freeSpace else { return "Unknown" }
         let formatter = ByteCountFormatter()
@@ -95,19 +103,22 @@ final class DriveManager: ObservableObject {
         formatter.countStyle = .file
         return formatter.string(fromByteCount: bytes)
     }
-    
+
     func prepareForBackup() -> Bool {
         guard let url = status.folderURL else { return false }
-        let success = url.startAccessingSecurityScopedResource()
-        status.isConnected = success
-        if !success {
-            status.errorMessage = "Lost access to drive"
+        let ok = url.startAccessingSecurityScopedResource()
+        guard ok, FileManager.default.isReadableFile(atPath: url.path) else {
+            if ok { url.stopAccessingSecurityScopedResource() }
+            status.isConnected = false
+            status.errorMessage = "Lost access to the drive. Plug it in and reopen the app."
+            return false
         }
-        return success
+        status.isConnected = true
+        return true
     }
-    
+
     func finishBackup() {
-        status.folderURL?.stopAccessingSecurityScopedResource()
         updateFreeSpace()
+        status.folderURL?.stopAccessingSecurityScopedResource()
     }
 }

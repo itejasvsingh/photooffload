@@ -1,9 +1,9 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @Binding var settings: AppSettings
+    @ObservedObject var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
-    
+
     var body: some View {
         NavigationStack {
             Form {
@@ -15,20 +15,20 @@ struct SettingsView: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
                         if settings.deleteAfterBackup {
-                            Text("Items will be moved to Recently Deleted where they stay for 30 days. Only verified items are deleted.")
+                            Text("After a run you can delete the verified items. They move to Recently Deleted for 30 days. Only items whose files were all copied and size-checked are offered.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         if settings.includeEditedVersions {
-                            Text("Edited versions will be saved with '_edited' suffix.")
+                            Text("Edited versions are saved with an '_edited' suffix.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
-                
+
                 Section {
-                    Text("Free Apple Developer signing expires after 7 days. Re-sign in Xcode to continue using the app.")
+                    Text("Free Apple ID signing expires after 7 days. Re-run the app from Xcode to continue using it.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } header: {
