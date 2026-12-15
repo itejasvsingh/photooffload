@@ -333,17 +333,40 @@ private struct AssetThumbnailCell: View {
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = true
 
-        PHImageManager.default().requestImage(
-            for: asset,
-            targetSize: targetSize,
-            contentMode: .aspectFill,
-            options: options
-        ) { result, _ in
-            if let result {
-                Task { @MainActor in
-                    self.image = result
+        let manager = PHImageManager.default()
+
+        // Use a Sendable box to hold the request ID so it can be captured by both the callback
+        // and the cancellation handler
+        final class RequestIDBox: @unchecked Sendable {
+            var id: PHImageRequestID = PHInvalidImageRequestID
+        }
+        let box = RequestIDBox()
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            box.id = manager.requestImage(
+                for: asset,
+                targetSize: targetSize,
+                contentMode: .aspectFill,
+                options: options
+            ) { result, info in
+                if let result {
+                    Task { @MainActor in
+                        self.image = result
+                    }
+                }
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if !isDegraded {
+                    continuation.resume()
                 }
             }
+        }
+
+        await withTaskCancellationHandler {
+            // The continuation above keeps this task alive until the image is delivered
+            // (or the task is cancelled). The sleep is just to yield briefly.
+            try? await Task.sleep(nanoseconds: 1)
+        } onCancel: {
+            manager.cancelImageRequest(box.id)
         }
     }
 
