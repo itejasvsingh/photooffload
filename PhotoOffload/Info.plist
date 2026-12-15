@@ -41,9 +41,5 @@
 		<string>UIInterfaceOrientationPortrait</string>
 		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 	</array>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>com.tejasv.photooffload.background-backup</string>
-	</array>
 </dict>
 </plist>

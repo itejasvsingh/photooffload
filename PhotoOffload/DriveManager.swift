@@ -8,6 +8,11 @@ final class DriveManager: ObservableObject {
     private let bookmarkKey = "SSDFolderBookmark"
     private let ledgerFileName = ".photooffload_ledger.jsonl"
 
+    /// Tracks whether the current security-scoped access was started by `prepareForBackup()`
+    /// vs. the ambient access from `startAccessing()`/`restoreBookmark()`. Only the former
+    /// should be balanced by `finishBackup()`.
+    private var backupOwnsAccess = false
+
     var ledgerURL: URL? {
         status.folderURL?.appendingPathComponent(ledgerFileName)
     }
@@ -106,6 +111,20 @@ final class DriveManager: ObservableObject {
 
     func prepareForBackup() -> Bool {
         guard let url = status.folderURL else { return false }
+
+        // If we already have ambient access from startAccessing()/restoreBookmark(),
+        // don't stack another startAccessingSecurityScopedResource() call — just verify
+        // the existing access is still valid.
+        if status.isConnected {
+            guard FileManager.default.isReadableFile(atPath: url.path) else {
+                status.isConnected = false
+                status.errorMessage = "Lost access to the drive. Plug it in and reopen the app."
+                return false
+            }
+            return true
+        }
+
+        // No ambient access held — start a fresh one that this backup run owns.
         let ok = url.startAccessingSecurityScopedResource()
         guard ok, FileManager.default.isReadableFile(atPath: url.path) else {
             if ok { url.stopAccessingSecurityScopedResource() }
@@ -114,11 +133,18 @@ final class DriveManager: ObservableObject {
             return false
         }
         status.isConnected = true
+        backupOwnsAccess = true
         return true
     }
 
     func finishBackup() {
         updateFreeSpace()
-        status.folderURL?.stopAccessingSecurityScopedResource()
+        // Only stop the security-scoped resource if this backup run started its own access.
+        // If we were using the ambient access from startAccessing(), leave it alone.
+        if backupOwnsAccess {
+            status.folderURL?.stopAccessingSecurityScopedResource()
+            status.isConnected = false
+            backupOwnsAccess = false
+        }
     }
 }
