@@ -1,7 +1,6 @@
 import Foundation
 import Photos
 import UIKit
-import BackgroundTasks
 
 @MainActor
 final class BackupEngine: ObservableObject {
@@ -17,81 +16,23 @@ final class BackupEngine: ObservableObject {
     /// This is the only list the delete step is allowed to use.
     @Published private(set) var verifiedAssets: [PHAsset] = []
 
-    // Background backup state persistence
+    // Background backup state persistence (for resume if app is killed)
     private var backgroundBackupState: BackgroundBackupState?
     private let backgroundStateKey = "PhotoOffload.backgroundBackupState"
+
+    // Background task assertion (allows backup to continue when app backgrounds)
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     private var stopRequested = false
     private let driveManager: DriveManager
     private let ledgerManager: LedgerManager
     private let settings: AppSettings
 
-    static let backgroundTaskIdentifier = "com.tejasv.photooffload.background-backup"
-
     init(driveManager: DriveManager, ledgerManager: LedgerManager, settings: AppSettings) {
         self.driveManager = driveManager
         self.ledgerManager = ledgerManager
         self.settings = settings
-        registerBackgroundTask()
         restoreBackgroundState()
-    }
-
-    // MARK: - Background Task Registration
-
-    private func registerBackgroundTask() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.backgroundTaskIdentifier, using: nil) { task in
-            self.handleBackgroundBackup(task: task as! BGAppRefreshTask)
-        }
-    }
-
-    func scheduleBackgroundBackup() {
-        let request = BGAppRefreshTaskRequest(identifier: Self.backgroundTaskIdentifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60) // 15 minutes from now
-        do {
-            try BGTaskScheduler.shared.submit(request)
-            print("Background backup scheduled")
-        } catch {
-            print("Failed to schedule background backup: \(error)")
-        }
-    }
-
-    private func handleBackgroundBackup(task: BGAppRefreshTask) {
-        // Schedule the next background backup
-        scheduleBackgroundBackup()
-
-        // Check if we can run backup
-        guard driveManager.status.folderURL != nil,
-              driveManager.status.isConnected,
-              !isRunning else {
-            task.setTaskCompleted(success: false)
-            return
-        }
-
-        // Check authorization
-        let access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard access == .authorized || access == .limited else {
-            task.setTaskCompleted(success: false)
-            return
-        }
-
-        // Run the backup
-        Task {
-            await performBackgroundBackup()
-            task.setTaskCompleted(success: true)
-        }
-
-        // Handle expiration
-        task.expirationHandler = {
-            self.stopBackup()
-        }
-    }
-
-    private func performBackgroundBackup() async {
-        // Load state if resuming
-        let customAssets = backgroundBackupState?.pendingAssets ?? nil
-        let resumeIndex = backgroundBackupState?.nextIndex ?? 0
-
-        startBackup(customAssets: customAssets, resumeFromIndex: resumeIndex)
     }
 
     // MARK: - State Persistence
@@ -171,6 +112,11 @@ final class BackupEngine: ObservableObject {
             return
         }
 
+        // Begin background task so backup continues if app is backgrounded
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "PhotoOffloadBackup") { [weak self] in
+            self?.endBackgroundTask()
+        }
+
         isRunning = true
         stopRequested = false
         progress = 0
@@ -186,10 +132,18 @@ final class BackupEngine: ObservableObject {
 
     func stopBackup() {
         stopRequested = true
+        endBackgroundTask()
     }
 
     func clearVerified() {
         verifiedAssets = []
+    }
+
+    private func endBackgroundTask() {
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
     }
 
     // MARK: Run
@@ -202,6 +156,7 @@ final class BackupEngine: ObservableObject {
         lastResult = result
         isRunning = false
         UIApplication.shared.isIdleTimerDisabled = false
+        endBackgroundTask()
         driveManager.finishBackup()
         await ledgerManager.refreshPending()
         clearBackgroundState()
