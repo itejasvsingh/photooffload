@@ -238,6 +238,22 @@ final class BackupEngine: ObservableObject {
             return BackupResult(totalItems: 0, copied: 0, skipped: skipped, failed: [], bytesCopied: 0)
         }
 
+        // Pre-flight space check: estimate total size of pending assets
+        if let driveURL = driveManager.status.folderURL {
+            let estimatedBytes = await estimateTotalSize(for: pending, includeEdited: settings.includeEditedVersions)
+            if let freeSpace = Self.freeSpace(at: driveURL), freeSpace > 0 {
+                let requiredSpace = estimatedBytes + 100_000_000 // 100MB safety margin
+                if freeSpace < requiredSpace {
+                    // Store the estimate for UI to show
+                    errorMessage = "Not enough space: need \(ByteCountFormatter.string(fromByteCount: requiredSpace, countStyle: .file)) but only \(ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)) free"
+                    // Return a special result indicating space issue
+                    return BackupResult(totalItems: pending.count, copied: 0, skipped: skipped, failed: [
+                        FailedItem(id: "space", name: "Drive space", reason: "Need \(ByteCountFormatter.string(fromByteCount: requiredSpace, countStyle: .file)), \(ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)) free")
+                    ], bytesCopied: 0)
+                }
+            }
+        }
+
         // Save initial background state
         if customAssets == nil {
             saveBackgroundState(pendingAssets: pending, nextIndex: 0, totalCount: pending.count)
@@ -550,6 +566,48 @@ final class BackupEngine: ObservableObject {
             }
         }
         return groups
+    }
+
+    /// Estimates total size of all parts for pending assets using PHAssetResource KVC fileSize.
+    /// This is fast and doesn't trigger iCloud downloads.
+    private func estimateTotalSize(for assets: [PHAsset], includeEdited: Bool) async -> Int64 {
+        var total: Int64 = 0
+
+        for asset in assets {
+            let resources = PHAssetResource.assetResources(for: asset)
+
+            // Primary resource (photo or video)
+            if let primary = resources.first(where: { $0.type == .photo || $0.type == .video }) {
+                if let size = primary.value(forKey: "fileSize") as? Int64, size > 0 {
+                    total += size
+                }
+            }
+
+            // Live Photo paired video
+            if asset.mediaSubtypes.contains(.photoLive),
+               let paired = resources.first(where: { $0.type == .pairedVideo }) {
+                if let size = paired.value(forKey: "fileSize") as? Int64, size > 0 {
+                    total += size
+                }
+            }
+
+            // Edited versions
+            if includeEdited {
+                if asset.mediaType == .image,
+                   let edited = resources.first(where: { $0.type == .fullSizePhoto }) {
+                    if let size = edited.value(forKey: "fileSize") as? Int64, size > 0 {
+                        total += size
+                    }
+                } else if asset.mediaType == .video,
+                          let editedVideo = resources.first(where: { $0.type == .fullSizeVideo }) {
+                    if let size = editedVideo.value(forKey: "fileSize") as? Int64, size > 0 {
+                        total += size
+                    }
+                }
+            }
+        }
+
+        return total
     }
 
     private func ensureFolderExists(_ folderName: String) throws -> URL {
