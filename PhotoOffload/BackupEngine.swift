@@ -1,6 +1,7 @@
 import Foundation
 import Photos
 import UIKit
+import BackgroundTasks
 
 @MainActor
 final class BackupEngine: ObservableObject {
@@ -16,15 +17,127 @@ final class BackupEngine: ObservableObject {
     /// This is the only list the delete step is allowed to use.
     @Published private(set) var verifiedAssets: [PHAsset] = []
 
+    // Background backup state persistence
+    private var backgroundBackupState: BackgroundBackupState?
+    private let backgroundStateKey = "PhotoOffload.backgroundBackupState"
+
     private var stopRequested = false
     private let driveManager: DriveManager
     private let ledgerManager: LedgerManager
     private let settings: AppSettings
 
+    static let backgroundTaskIdentifier = "com.tejasv.photooffload.background-backup"
+
     init(driveManager: DriveManager, ledgerManager: LedgerManager, settings: AppSettings) {
         self.driveManager = driveManager
         self.ledgerManager = ledgerManager
         self.settings = settings
+        registerBackgroundTask()
+        restoreBackgroundState()
+    }
+
+    // MARK: - Background Task Registration
+
+    private func registerBackgroundTask() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.backgroundTaskIdentifier, using: nil) { task in
+            self.handleBackgroundBackup(task: task as! BGAppRefreshTask)
+        }
+    }
+
+    func scheduleBackgroundBackup() {
+        let request = BGAppRefreshTaskRequest(identifier: Self.backgroundTaskIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60) // 15 minutes from now
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            print("Background backup scheduled")
+        } catch {
+            print("Failed to schedule background backup: \(error)")
+        }
+    }
+
+    private func handleBackgroundBackup(task: BGAppRefreshTask) {
+        // Schedule the next background backup
+        scheduleBackgroundBackup()
+
+        // Check if we can run backup
+        guard driveManager.status.folderURL != nil,
+              driveManager.status.isConnected,
+              !isRunning else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+
+        // Check authorization
+        let access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard access == .authorized || access == .limited else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+
+        // Run the backup
+        Task {
+            await performBackgroundBackup()
+            task.setTaskCompleted(success: true)
+        }
+
+        // Handle expiration
+        task.expirationHandler = {
+            self.stopBackup()
+        }
+    }
+
+    private func performBackgroundBackup() async {
+        // Load state if resuming
+        let customAssets = backgroundBackupState?.pendingAssets ?? nil
+        let resumeIndex = backgroundBackupState?.nextIndex ?? 0
+
+        startBackup(customAssets: customAssets, resumeFromIndex: resumeIndex)
+    }
+
+    // MARK: - State Persistence
+
+    private func saveBackgroundState(pendingAssets: [PHAsset], nextIndex: Int, totalCount: Int) {
+        let bookmark = try? driveManager.status.folderURL?.bookmarkData()
+        let state = BackgroundBackupState(
+            pendingAssetIdentifiers: pendingAssets.map { $0.localIdentifier },
+            nextIndex: nextIndex,
+            totalCount: totalCount,
+            driveFolderBookmark: bookmark,
+            timestamp: Date()
+        )
+        backgroundBackupState = state
+        if let data = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(data, forKey: backgroundStateKey)
+        }
+    }
+
+    private func restoreBackgroundState() {
+        guard let data = UserDefaults.standard.data(forKey: backgroundStateKey),
+              let state = try? JSONDecoder().decode(BackgroundBackupState.self, from: data) else { return }
+
+        // Check if state is stale (older than 24 hours)
+        if Date().timeIntervalSince(state.timestamp) > 24 * 60 * 60 {
+            clearBackgroundState()
+            return
+        }
+
+        // Verify drive is still accessible
+        if let bookmark = state.driveFolderBookmark {
+            var isStale = false
+            if let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale),
+               url == driveManager.status.folderURL {
+                backgroundBackupState = state
+            } else {
+                clearBackgroundState()
+            }
+        } else {
+            clearBackgroundState()
+        }
+    }
+
+    private func clearBackgroundState() {
+        backgroundBackupState = nil
+        UserDefaults.standard.removeObject(forKey: backgroundStateKey)
     }
 
     // MARK: Control
@@ -44,7 +157,7 @@ final class BackupEngine: ObservableObject {
         startBackup(customAssets: sorted)
     }
 
-    private func startBackup(customAssets: [PHAsset]?) {
+    private func startBackup(customAssets: [PHAsset]?, resumeFromIndex: Int = 0) {
         guard !isRunning else { return }
         errorMessage = nil
 
@@ -68,7 +181,7 @@ final class BackupEngine: ObservableObject {
         verifiedAssets = []
         UIApplication.shared.isIdleTimerDisabled = true
 
-        Task { await performBackup(customAssets: customAssets) }
+        Task { await performBackup(customAssets: customAssets, resumeFromIndex: resumeFromIndex) }
     }
 
     func stopBackup() {
@@ -81,19 +194,20 @@ final class BackupEngine: ObservableObject {
 
     // MARK: Run
 
-    private func performBackup(customAssets: [PHAsset]?) async {
+    private func performBackup(customAssets: [PHAsset]?, resumeFromIndex: Int = 0) async {
         // Always sync ledger with the connected drive first so we never duplicate.
         await ledgerManager.loadAll()
 
-        let result = await backupAssets(customAssets: customAssets)
+        let result = await backupAssets(customAssets: customAssets, resumeFromIndex: resumeFromIndex)
         lastResult = result
         isRunning = false
         UIApplication.shared.isIdleTimerDisabled = false
         driveManager.finishBackup()
         await ledgerManager.refreshPending()
+        clearBackgroundState()
     }
 
-    private func backupAssets(customAssets: [PHAsset]?) async -> BackupResult {
+    private func backupAssets(customAssets: [PHAsset]?, resumeFromIndex: Int = 0) async -> BackupResult {
         let pending: [PHAsset]
         let skipped: Int
 
@@ -115,6 +229,11 @@ final class BackupEngine: ObservableObject {
 
         if pending.isEmpty {
             return BackupResult(totalItems: 0, copied: 0, skipped: skipped, failed: [], bytesCopied: 0)
+        }
+
+        // Save initial background state
+        if customAssets == nil {
+            saveBackgroundState(pendingAssets: pending, nextIndex: 0, totalCount: pending.count)
         }
 
         let includeEdited = settings.includeEditedVersions
@@ -145,8 +264,16 @@ final class BackupEngine: ObservableObject {
             // Track next available sequence number per DDMMM date prefix inside this month folder.
             var nextNumberByPrefix: [String: Int] = [:]
 
-            for asset in group.assets {
+            for (assetIndex, asset) in group.assets.enumerated() {
+                let globalIndex = processedCount + assetIndex
                 if stopRequested { break outer }
+
+                // Skip if resuming and we haven't reached resume index yet
+                if globalIndex < resumeFromIndex {
+                    processedCount += 1
+                    progress = Double(processedCount) / Double(max(totalCount, 1))
+                    continue
+                }
 
                 let name = PhotoLibrary.primaryResource(of: asset)?.originalFilename ?? "Unknown"
                 currentFile = name
@@ -190,6 +317,11 @@ final class BackupEngine: ObservableObject {
 
                 processedCount += 1
                 progress = Double(processedCount) / Double(max(totalCount, 1))
+
+                // Save progress for background resume
+                if customAssets == nil {
+                    saveBackgroundState(pendingAssets: pending, nextIndex: processedCount, totalCount: totalCount)
+                }
             }
         }
 
@@ -443,5 +575,21 @@ final class BackupEngine: ObservableObject {
         guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
               let capacity = values.volumeAvailableCapacity, capacity > 0 else { return nil }
         return Int64(capacity)
+    }
+}
+
+// MARK: - Background Backup State
+
+struct BackgroundBackupState: Codable {
+    let pendingAssetIdentifiers: [String]
+    let nextIndex: Int
+    let totalCount: Int
+    let driveFolderBookmark: Data?
+    let timestamp: Date
+
+    var pendingAssets: [PHAsset]? {
+        // This would need to be resolved from the ledger manager
+        // For now, return nil to trigger a fresh scan
+        return nil
     }
 }
