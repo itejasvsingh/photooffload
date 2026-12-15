@@ -5,6 +5,7 @@ import UIKit
 @MainActor
 final class BackupEngine: ObservableObject {
     @Published private(set) var isRunning = false
+    @Published private(set) var isPaused = false
     @Published private(set) var progress: Double = 0
     @Published private(set) var currentFileProgress: Double = 0
     @Published private(set) var currentFile: String = ""
@@ -23,6 +24,8 @@ final class BackupEngine: ObservableObject {
     // Background task assertion (allows backup to continue when app backgrounds)
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
+    // Pause/resume support
+    private var pauseContinuation: CheckedContinuation<Void, Never>?
     private var stopRequested = false
     private let driveManager: DriveManager
     private let ledgerManager: LedgerManager
@@ -164,7 +167,24 @@ final class BackupEngine: ObservableObject {
 
     func stopBackup() {
         stopRequested = true
+        // If paused, resume the continuation so the task can check stopRequested and exit
+        if isPaused {
+            resumeBackup()
+        }
         endBackgroundTask()
+    }
+
+    func pauseBackup() {
+        guard isRunning, !isPaused, !stopRequested else { return }
+        isPaused = true
+        // The backup loop will pause at the next check point
+    }
+
+    func resumeBackup() {
+        guard isRunning, isPaused, !stopRequested else { return }
+        isPaused = false
+        pauseContinuation?.resume()
+        pauseContinuation = nil
     }
 
     func clearVerified() {
@@ -372,6 +392,15 @@ final class BackupEngine: ObservableObject {
 
         for await work in stream {
             if stopRequested { break }
+
+            // Check for pause - wait until resumed
+            if isPaused {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    pauseContinuation = continuation
+                }
+                // After resume, check stopRequested again
+                if stopRequested { break }
+            }
 
             // Check if we need to skip due to resume
             let globalIndex = processedCount

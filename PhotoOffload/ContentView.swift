@@ -305,6 +305,26 @@ struct ContentView: View {
             .disabled(backupEngine.isRunning || ledgerManager.allAssets.isEmpty)
 
             if backupEngine.isRunning {
+                // Pause/Resume button
+                Button {
+                    if backupEngine.isPaused {
+                        backupEngine.resumeBackup()
+                    } else {
+                        backupEngine.pauseBackup()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: backupEngine.isPaused ? "play.fill" : "pause.fill")
+                        Text(backupEngine.isPaused ? "Resume" : "Pause")
+                            .fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .foregroundStyle(.orange)
+                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                // Stop button
                 Button {
                     backupEngine.stopBackup()
                 } label: {
