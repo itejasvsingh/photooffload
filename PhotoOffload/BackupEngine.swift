@@ -81,6 +81,38 @@ final class BackupEngine: ObservableObject {
         UserDefaults.standard.removeObject(forKey: backgroundStateKey)
     }
 
+    /// Resolves PHAsset objects from stored local identifiers, preserving order.
+    private func resolvePendingAssets(from identifiers: [String]) -> [PHAsset] {
+        let options = PHFetchOptions()
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: options)
+        var assets: [PHAsset] = []
+        assets.reserveCapacity(identifiers.count)
+        result.enumerateObjects { asset, _, _ in assets.append(asset) }
+        // Re-sort to match the original identifiers order (fetch doesn't guarantee order)
+        let indexByID = Dictionary(uniqueKeysWithValues: identifiers.enumerated().map { ($1, $0) })
+        assets.sort { indexByID[$0.localIdentifier] ?? Int.max < indexByID[$1.localIdentifier] ?? Int.max }
+        return assets
+    }
+
+    // MARK: - Public Resume API
+
+    /// Returns the resumable backup state if one exists and is valid for the current drive.
+    var resumableBackup: BackgroundBackupState? {
+        return backgroundBackupState
+    }
+
+    /// Resumes an interrupted backup from saved state.
+    func resumeInterruptedBackup() {
+        guard let state = backgroundBackupState else { return }
+        let pendingAssets = resolvePendingAssets(from: state.pendingAssetIdentifiers)
+        startBackup(customAssets: pendingAssets, resumeFromIndex: state.nextIndex)
+    }
+
+    /// Discards any saved resumable backup state.
+    func discardResumableBackup() {
+        clearBackgroundState()
+    }
+
     // MARK: Control
 
     /// Auto-sync mode: automatically detects and backs up only new (not yet uploaded) photos & videos.

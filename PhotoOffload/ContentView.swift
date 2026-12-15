@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showMediaPicker = false
     @State private var showDeleteConfirmation = false
+    @State private var showResumeAlert = false
     @State private var photoAccessMessage: String?
     @State private var deleteMessage: String?
 
@@ -90,6 +91,10 @@ struct ContentView: View {
                 if phase == .active && !backupEngine.isRunning {
                     driveManager.refresh()
                     Task { await ledgerManager.syncAndRefresh() }
+                    // Check for resumable backup after drive is connected
+                    if backupEngine.resumableBackup != nil {
+                        showResumeAlert = true
+                    }
                 }
             }
             .animation(.spring(duration: 0.35), value: backupEngine.isRunning)
@@ -101,6 +106,21 @@ struct ContentView: View {
                 }
             } message: {
                 Text("This moves \(backupEngine.verifiedAssets.count) verified items to Recently Deleted, where they stay for 30 days.")
+            }
+            .alert("Resume Interrupted Backup?", isPresented: $showResumeAlert) {
+                Button("Discard", role: .destructive) {
+                    backupEngine.discardResumableBackup()
+                }
+                Button("Resume") {
+                    backupEngine.resumeInterruptedBackup()
+                }
+            } message: {
+                if let state = backupEngine.resumableBackup {
+                    let remaining = state.totalCount - state.nextIndex
+                    Text("A previous backup was interrupted. \(remaining) items remaining. Resume where it left off?")
+                } else {
+                    Text("A previous backup was interrupted. Resume where it left off?")
+                }
             }
         }
     }
