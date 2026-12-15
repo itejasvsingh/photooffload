@@ -90,6 +90,7 @@ enum BackupError: LocalizedError {
     case permissionDenied
     case assetNotFound
     case writeFailed(String)
+    case destinationExists(String)
     case verificationFailed
     case checksumMismatch
     case noSpace
@@ -100,6 +101,7 @@ enum BackupError: LocalizedError {
         case .permissionDenied: return "Permission denied accessing photos"
         case .assetNotFound: return "Original file not found in library"
         case .writeFailed(let msg): return "Write failed: \(msg)"
+        case .destinationExists(let fileName): return "File already exists on drive: \(fileName)"
         case .verificationFailed: return "File verification failed"
         case .checksumMismatch: return "File checksum mismatch — data may be corrupted"
         case .noSpace: return "Not enough free space on the drive"

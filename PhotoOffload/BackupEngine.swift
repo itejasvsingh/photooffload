@@ -455,7 +455,7 @@ final class BackupEngine: ObservableObject {
                 // STAGE 2: Write temp to SSD (consumer)
                 let destURL = work.folderURL.appendingPathComponent(work.destFileName)
                 if FileManager.default.fileExists(atPath: destURL.path) {
-                    throw BackupError.writeFailed("\(work.destFileName) already exists")
+                    throw BackupError.destinationExists(work.destFileName)
                 }
 
                 try await Self.finishPipelinedCopy(
@@ -629,7 +629,7 @@ final class BackupEngine: ObservableObject {
             for (index, part) in parts.enumerated() {
                 let destURL = folderURL.appendingPathComponent(part.fileName)
                 if fm.fileExists(atPath: destURL.path) {
-                    throw BackupError.writeFailed("\(part.fileName) already exists")
+                    throw BackupError.destinationExists(part.fileName)
                 }
                 let size = try await Self.copyResource(
                     part.resource,

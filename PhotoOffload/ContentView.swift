@@ -419,18 +419,42 @@ struct ContentView: View {
                     }
 
                     if !result.failed.isEmpty {
-                        DisclosureGroup("Failed items (\(result.failed.count))") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(result.failed) { item in
-                                    Text("\(item.name): \(item.reason)")
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                }
-                            }
-                            .padding(.top, 4)
+                        let conflicts = result.failed.filter { item in
+                            item.reason.contains("already exists on drive") || item.reason.contains("already exists")
                         }
-                        .font(.caption.weight(.semibold))
-                        .tint(.primary)
+                        let otherFailures = result.failed.filter { item in
+                            !conflicts.contains(where: { $0.id == item.id })
+                        }
+
+                        if !conflicts.isEmpty {
+                            DisclosureGroup("Name conflicts (\(conflicts.count))") {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(conflicts) { item in
+                                        Label(item.reason, systemImage: "arrow.triangle.2.circlepath")
+                                            .font(.caption)
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                                .padding(.top, 4)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .tint(.orange)
+                        }
+
+                        if !otherFailures.isEmpty {
+                            DisclosureGroup("Failed items (\(otherFailures.count))") {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(otherFailures) { item in
+                                        Text("\(item.name): \(item.reason)")
+                                            .font(.caption)
+                                            .foregroundStyle(.red)
+                                    }
+                                }
+                                .padding(.top, 4)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .tint(.primary)
+                        }
                     }
 
                     if settings.deleteAfterBackup && !backupEngine.verifiedAssets.isEmpty {
