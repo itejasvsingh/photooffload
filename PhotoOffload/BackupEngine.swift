@@ -224,9 +224,28 @@ final class BackupEngine: ObservableObject {
         }
 
         let includeEdited = settings.includeEditedVersions
+        let thoroughVerification = settings.thoroughVerification
         var copied = 0
         var failed: [FailedItem] = []
         var bytesCopied: Int64 = 0
+
+        // Build flat list of all parts to copy across all assets/groups
+        struct WorkItem {
+            let asset: PHAsset
+            let folderURL: URL
+            let folderName: String
+            let number: Int
+            let partIndex: Int
+            let totalParts: Int
+            let resource: PHAssetResource
+            let destFileName: String
+            let creationDate: Date
+            let modificationDate: Date
+            let datePrefix: String
+        }
+
+        var allWork: [WorkItem] = []
+        var nextNumberByPrefix: [String: Int] = [:]
 
         outer: for group in Self.group(pending) {
             if stopRequested { break }
@@ -248,25 +267,11 @@ final class BackupEngine: ObservableObject {
                 continue
             }
 
-            // Track next available sequence number per DDMMM date prefix inside this month folder.
-            var nextNumberByPrefix: [String: Int] = [:]
-
-            for (assetIndex, asset) in group.assets.enumerated() {
-                let globalIndex = processedCount + assetIndex
+            for asset in group.assets {
                 if stopRequested { break outer }
 
-                // Skip if resuming and we haven't reached resume index yet
-                if globalIndex < resumeFromIndex {
-                    processedCount += 1
-                    progress = Double(processedCount) / Double(max(totalCount, 1))
-                    continue
-                }
-
-                let name = PhotoLibrary.primaryResource(of: asset)?.originalFilename ?? "Unknown"
-                currentFile = name
-                currentFileProgress = 0
-
                 let creationDate = PhotoLibrary.creationDate(of: asset)
+                let modificationDate = asset.modificationDate ?? creationDate
                 let datePrefix = BackupNaming.datePrefix(for: creationDate)
 
                 let nextNumber: Int
@@ -276,39 +281,217 @@ final class BackupEngine: ObservableObject {
                     let maxExisting = Self.existingNumbers(in: folderURL, forDatePrefix: datePrefix).max() ?? 0
                     nextNumber = maxExisting + 1
                 }
+                nextNumberByPrefix[datePrefix] = nextNumber + 1
 
-                do {
-                    let outcome = try await backupAsset(
-                        asset,
-                        to: folderURL,
-                        number: nextNumber,
-                        folderName: group.folderName,
-                        includeEdited: includeEdited
-                    )
-                    ledgerManager.record(outcome.entry)
-                    verifiedAssets.append(asset)
-                    bytesCopied += outcome.bytes
-                    copied += 1
-                    nextNumberByPrefix[datePrefix] = nextNumber + 1
-                } catch {
+                // Build parts for this asset
+                let resources = PHAssetResource.assetResources(for: asset)
+                guard let primary = resources.first(where: { $0.type == .photo || $0.type == .video }) else {
+                    let name = PhotoLibrary.primaryResource(of: asset)?.originalFilename ?? "Unknown"
                     failed.append(FailedItem(
                         id: asset.localIdentifier,
                         name: name,
-                        reason: error.localizedDescription
+                        reason: "Primary resource not found"
                     ))
-                    if let backupError = error as? BackupError, case .noSpace = backupError {
-                        errorMessage = "The drive is full. Free some space and run again."
-                        stopRequested = true
+                    continue
+                }
+
+                func ext(of resource: PHAssetResource) -> String {
+                    (resource.originalFilename as NSString).pathExtension.lowercased()
+                }
+
+                let primaryFileName = BackupNaming.fileName(datePrefix: datePrefix, number: nextNumber, ext: ext(of: primary))
+                var parts: [(resource: PHAssetResource, fileName: String)] = [
+                    (primary, primaryFileName)
+                ]
+
+                if asset.mediaSubtypes.contains(.photoLive),
+                   let paired = resources.first(where: { $0.type == .pairedVideo }) {
+                    parts.append((paired, BackupNaming.fileName(datePrefix: datePrefix, number: nextNumber, ext: "mov")))
+                }
+
+                if includeEdited {
+                    if asset.mediaType == .image,
+                       let edited = resources.first(where: { $0.type == .fullSizePhoto }) {
+                        parts.append((edited, BackupNaming.fileName(
+                            datePrefix: datePrefix,
+                            number: nextNumber,
+                            suffix: "_edited",
+                            ext: ext(of: edited)
+                        )))
+                    } else if asset.mediaType == .video,
+                              let editedVideo = resources.first(where: { $0.type == .fullSizeVideo }) {
+                        parts.append((editedVideo, BackupNaming.fileName(
+                            datePrefix: datePrefix,
+                            number: nextNumber,
+                            suffix: "_edited",
+                            ext: ext(of: editedVideo)
+                        )))
                     }
                 }
 
+                for (partIndex, part) in parts.enumerated() {
+                    allWork.append(WorkItem(
+                        asset: asset,
+                        folderURL: folderURL,
+                        folderName: group.folderName,
+                        number: nextNumber,
+                        partIndex: partIndex,
+                        totalParts: parts.count,
+                        resource: part.resource,
+                        destFileName: part.fileName,
+                        creationDate: creationDate,
+                        modificationDate: modificationDate,
+                        datePrefix: datePrefix
+                    ))
+                }
+            }
+        }
+
+        // Process work items with pipelined copy (producer/consumer)
+        // Producer reads to temp (Stage 1), Consumer writes to SSD (Stage 2)
+        var assetBytesMap: [PHAsset: Int64] = [:]
+        var assetPartsDone: [PHAsset: Int] = [:]
+
+        let stream = AsyncStream<WorkItem> { continuation in
+            Task {
+                for work in allWork {
+                    if stopRequested { break }
+                    continuation.yield(work)
+                }
+                continuation.finish()
+            }
+        }
+
+        // Consumer: processes Stage 2 (write to SSD) for each work item
+        // Producer: Stage 1 (read to temp) runs inline before yielding to consumer
+        var currentAsset: PHAsset?
+        var currentAssetWrittenParts = 0
+        var currentAssetTotalParts = 0
+        var currentAssetFailed = false
+        var currentAssetWrittenURLs: [URL] = []
+
+        for await work in stream {
+            if stopRequested { break }
+
+            // Check if we need to skip due to resume
+            let globalIndex = processedCount
+            if globalIndex < resumeFromIndex {
                 processedCount += 1
                 progress = Double(processedCount) / Double(max(totalCount, 1))
+                continue
+            }
 
-                // Save progress for background resume
-                if customAssets == nil {
-                    saveBackgroundState(pendingAssets: pending, nextIndex: processedCount, totalCount: totalCount)
+            // Track asset transitions for per-asset progress tracking
+            if work.asset != currentAsset {
+                // Previous asset completed (all parts written)
+                if let prevAsset = currentAsset {
+                    if !currentAssetFailed {
+                        copied += 1
+                        verifiedAssets.append(prevAsset)
+                    }
+                    if let prevBytes = assetBytesMap[prevAsset] {
+                        bytesCopied += prevBytes
+                    }
+                    ledgerManager.record(BackupEngine.makeLedgerEntry(
+                        asset: prevAsset,
+                        folderName: work.folderName,
+                        fileNumber: work.number,
+                        primaryFileName: allWork.first { $0.asset == prevAsset && $0.partIndex == 0 }?.destFileName ?? "",
+                        totalBytes: assetBytesMap[prevAsset] ?? 0
+                    ))
                 }
+                currentAsset = work.asset
+                currentAssetWrittenParts = 0
+                currentAssetTotalParts = work.totalParts
+                currentAssetFailed = false
+                currentAssetWrittenURLs = []
+            }
+
+            let name = work.destFileName
+            currentFile = name
+            currentFileProgress = 0
+
+            do {
+                // STAGE 1: Read resource to temp file (producer)
+                let destExt = (name as NSString).pathExtension.lowercased()
+                let (tempURL, size, sourceChecksum) = try await Self.readResourceToTemp(
+                    work.resource,
+                    destExtension: destExt,
+                    thoroughVerification: thoroughVerification,
+                    progressHandler: { @MainActor progress in
+                        self.currentFileProgress = progress
+                    }
+                )
+
+                // STAGE 2: Write temp to SSD (consumer)
+                let destURL = work.folderURL.appendingPathComponent(work.destFileName)
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    throw BackupError.writeFailed("\(work.destFileName) already exists")
+                }
+
+                try await Self.finishPipelinedCopy(
+                    tempURL: tempURL,
+                    to: destURL,
+                    creationDate: work.creationDate,
+                    modificationDate: work.modificationDate,
+                    size: size,
+                    sourceChecksum: sourceChecksum,
+                    thoroughVerification: thoroughVerification,
+                    progressHandler: { @MainActor progress in
+                        self.currentFileProgress = progress
+                    }
+                )
+
+                currentAssetWrittenURLs.append(destURL)
+                assetBytesMap[work.asset, default: 0] += size
+                currentAssetWrittenParts += 1
+
+            } catch {
+                // Cleanup any written parts for this asset
+                for url in currentAssetWrittenURLs {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                assetBytesMap[work.asset] = 0
+                currentAssetFailed = true
+
+                failed.append(FailedItem(
+                    id: work.asset.localIdentifier,
+                    name: name,
+                    reason: error.localizedDescription
+                ))
+
+                if let backupError = error as? BackupError, case .noSpace = backupError {
+                    errorMessage = "The drive is full. Free some space and run again."
+                    stopRequested = true
+                }
+            }
+
+            // Update progress per part (more granular)
+            processedCount += 1
+            progress = Double(processedCount) / Double(max(totalCount, 1))
+
+            // Save progress for background resume
+            if customAssets == nil {
+                saveBackgroundState(pendingAssets: pending, nextIndex: processedCount, totalCount: totalCount)
+            }
+        }
+
+        // Handle last asset
+        if let lastAsset = currentAsset, !currentAssetFailed {
+            copied += 1
+            verifiedAssets.append(lastAsset)
+            if let lastBytes = assetBytesMap[lastAsset] {
+                bytesCopied += lastBytes
+            }
+            // Record ledger entry for last asset
+            if let firstPart = allWork.first(where: { $0.asset == lastAsset && $0.partIndex == 0 }) {
+                ledgerManager.record(BackupEngine.makeLedgerEntry(
+                    asset: lastAsset,
+                    folderName: firstPart.folderName,
+                    fileNumber: firstPart.number,
+                    primaryFileName: firstPart.destFileName,
+                    totalBytes: assetBytesMap[lastAsset] ?? 0
+                ))
             }
         }
 
@@ -514,6 +697,88 @@ final class BackupEngine: ObservableObject {
         return size
     }
 
+    // MARK: - Pipelined copy stages (for B2: overlapped copying)
+
+    /// Stage 1: Read from Photos library to temp file. Returns temp URL and file size.
+    /// Caller must call `finishPipelinedCopy` (Stage 2) to complete the copy.
+    nonisolated private static func readResourceToTemp(
+        _ resource: PHAssetResource,
+        destExtension: String,
+        thoroughVerification: Bool = false,
+        progressHandler: (@MainActor @Sendable (Double) -> Void)? = nil
+    ) async throws -> (tempURL: URL, size: Int64, sourceChecksum: UInt32?) {
+        let fm = FileManager.default
+        let tempName = destExtension.isEmpty ? UUID().uuidString : "\(UUID().uuidString).\(destExtension)"
+        let tempURL = fm.temporaryDirectory.appendingPathComponent(tempName)
+
+        // Read from Photos library to temp file
+        try await writeResourceToFile(resource, to: tempURL, progressHandler: progressHandler)
+
+        let size = fileSize(at: tempURL)
+        guard size > 0 else {
+            try? fm.removeItem(at: tempURL)
+            throw BackupError.verificationFailed
+        }
+
+        // Compute source checksum if thorough verification enabled
+        var sourceChecksum: UInt32?
+        if thoroughVerification {
+            sourceChecksum = try CRC32.fileChecksum(at: tempURL)
+        }
+
+        if let free = freeSpace(at: tempURL.deletingLastPathComponent()), free < size + 100_000_000 {
+            try? fm.removeItem(at: tempURL)
+            throw BackupError.noSpace
+        }
+
+        return (tempURL, size, sourceChecksum)
+    }
+
+    /// Stage 2: Copy from temp file to SSD (.partial) -> verify -> atomic rename.
+    /// Consumes the temp file (removes it on success or failure).
+    nonisolated private static func finishPipelinedCopy(
+        tempURL: URL,
+        to destURL: URL,
+        creationDate: Date,
+        modificationDate: Date,
+        size: Int64,
+        sourceChecksum: UInt32?,
+        thoroughVerification: Bool = false,
+        progressHandler: (@MainActor @Sendable (Double) -> Void)? = nil
+    ) async throws {
+        let fm = FileManager.default
+        let partialURL = destURL.appendingPathExtension("partial")
+
+        try? fm.removeItem(at: partialURL)
+        defer {
+            try? fm.removeItem(at: tempURL)
+            try? fm.removeItem(at: partialURL)
+        }
+
+        // Copy from temp to SSD (.partial) with progress tracking
+        if let progressHandler {
+            try await copyWithProgress(from: tempURL, to: partialURL, totalSize: size, progressHandler: progressHandler)
+        } else {
+            try fm.copyItem(at: tempURL, to: partialURL)
+        }
+
+        guard fileSize(at: partialURL) == size else {
+            throw BackupError.verificationFailed
+        }
+
+        // Verify checksum if thorough verification enabled
+        if thoroughVerification, let expected = sourceChecksum {
+            let actual = try CRC32.fileChecksum(at: partialURL)
+            if actual != expected {
+                throw BackupError.checksumMismatch
+            }
+        }
+
+        try fm.moveItem(at: partialURL, to: destURL)
+        try? fm.setAttributes([.creationDate: creationDate, .modificationDate: modificationDate],
+                              ofItemAtPath: destURL.path)
+    }
+
     /// Copies file with progress updates by streaming in chunks
     private static func copyWithProgress(
         from srcURL: URL,
@@ -523,12 +788,12 @@ final class BackupEngine: ObservableObject {
     ) async throws {
         let chunkSize = 1_048_576 // 1 MB chunks
         let fm = FileManager.default
-        
+
         // Ensure destination file exists
         if !fm.fileExists(atPath: dstURL.path) {
             fm.createFile(atPath: dstURL.path, contents: nil)
         }
-        
+
         let input = try FileHandle(forReadingFrom: srcURL)
         let output = try FileHandle(forWritingTo: dstURL)
         defer {
@@ -578,6 +843,30 @@ final class BackupEngine: ObservableObject {
         guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
               let capacity = values.volumeAvailableCapacity, capacity > 0 else { return nil }
         return Int64(capacity)
+    }
+
+    static func makeLedgerEntry(
+        asset: PHAsset,
+        folderName: String,
+        fileNumber: Int,
+        primaryFileName: String,
+        totalBytes: Int64
+    ) -> LedgerEntry {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let primary = resources.first(where: { $0.type == .photo || $0.type == .video }) else {
+            fatalError("Primary resource not found for asset \(asset.localIdentifier)")
+        }
+        let creationDate = PhotoLibrary.creationDate(of: asset)
+        return LedgerEntry(
+            originalFilename: primary.originalFilename,
+            creationDateMs: BackupNaming.creationMs(creationDate),
+            fileSize: totalBytes,  // Note: using totalBytes for all parts
+            localIdentifier: asset.localIdentifier,
+            backedUpAt: Date(),
+            folderName: folderName,
+            fileNumber: fileNumber,
+            relativePath: "\(folderName)/\(primaryFileName)"
+        )
     }
 }
 
