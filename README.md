@@ -5,9 +5,9 @@ Minimal iOS app to back up all photos and videos from iPhone to an external USB-
 ## Features
 
 - **One main screen** — drive picker, new-items count, backup button with progress
-- **Settings sheet** — "Delete after backup" (OFF by default) and "Include edited versions"
-- **Date-based folders** — `d MMM` for current year (e.g., "1 Jan"), `d MMM yyyy` otherwise (e.g., "25 Dec 2023")
-- **File numbering** — sequential per folder: `1 Jan - 001.jpg`, `1 Jan - 002.mov`, etc.
+- **Settings sheet** — "Delete after backup" (OFF by default), "Include edited versions", and "Thorough verification (checksum, slower)"
+- **Date-based folders** — `YYYY/MonthName` (e.g., `2026/December/`)
+- **File numbering** — `DDMMM` prefix with sequential numbers: `01DEC.heic`, `01DEC_02.mov`, `01DEC_edited.heic`, etc.
 - **Live Photo support** — image and paired video share one number
 - **Edited versions** — optional, saved with `_edited` suffix
 - **Verified copy** — writes to temp → `.partial` → rename, size-verified, preserves dates
@@ -66,8 +66,8 @@ Minimal iOS app to back up all photos and videos from iPhone to an external USB-
 
 ### Detecting New Items
 - Fetches all photos/videos via PhotoKit, sorted by creationDate
-- Key = `originalFilename|creationDateMs|fileSize`
-- Checks ledger (local + merged from SSD hidden file `.photooffload_ledger.json`)
+- Key = `originalFilename|creationDateMs|fileSize` (3-part key prevents collisions)
+- Checks ledger (local + merged from SSD hidden file `.photooffload_ledger.jsonl`)
 
 ### Copy Process (Sequential)
 1. `PHAssetResourceManager` writes original to temp file (allows iCloud download)
@@ -79,18 +79,27 @@ Minimal iOS app to back up all photos and videos from iPhone to an external USB-
 
 ### Folder & File Naming
 ```
-<folder per capture date in local time>
-  1 Jan/
-    1 Jan - 001.jpg
-    1 Jan - 002.mov          (Live Photo video)
-    1 Jan - 003_edited.jpg   (if edited versions enabled)
-    1 Jan - 004.jpg
-  2 Jan/
-    2 Jan - 001.jpg
+<drive root>/
+  2026/
+    December/
+      01DEC.heic
+      01DEC_02.mov          (Live Photo video)
+      01DEC_edited.heic     (if edited versions enabled)
+      01DEC_03.jpg
+    January/
+      01JAN.heic
+  2025/
+    December/
+      01DEC.heic
 ```
-- Year omitted for current year
+- Two-level folders: `YYYY/MonthName/` (e.g., `2026/December/`)
+- Filename format: `DDMMM` prefix with zero-padded sequence number for 2nd+ items on same day
+  - 1st item: `01DEC.heic` (no number suffix)
+  - 2nd item: `01DEC_02.mov`
+  - 3rd item: `01DEC_03.jpg`
+  - Edited versions: `01DEC_edited.heic` (or `01DEC_02_edited.heic` for 2nd+ item)
+- Live Photo image + paired video share the same `DDMMM[_NN]` stem
 - Numbering continues from highest existing in folder
-- Live Photo image + video share same number
 
 ### Delete Flow
 - Only if "Delete after backup" = ON in Settings
@@ -102,7 +111,7 @@ Minimal iOS app to back up all photos and videos from iPhone to an external USB-
 ## Testing
 
 ```bash
-xcodebuild test -project PhotoOffload.xcodeproj -scheme PhotoOffload -destination 'platform=iOS Simulator,name=iPhone 15'
+xcodebuild test -project PhotoOffload.xcodeproj -scheme PhotoOffload -destination 'platform=iOS Simulator,name=iPhone 16'
 ```
 
 Tests cover:
