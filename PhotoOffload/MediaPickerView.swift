@@ -17,14 +17,17 @@ struct MediaPickerView: View {
     let onUploadSelected: ([PHAsset]) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedFilter: MediaFilter = .notUploaded
     @State private var selectedIDs: Set<String> = []
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 3),
-        GridItem(.flexible(), spacing: 3),
-        GridItem(.flexible(), spacing: 3)
-    ]
+    private var columns: [GridItem] {
+        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
+        let isLandscape = horizontalSizeClass == .regular
+        let minWidth: CGFloat = isIPad ? 120 : 100
+        let count = isIPad && isLandscape ? 6 : (isIPad ? 4 : 3)
+        return Array(repeating: GridItem(.flexible(minimum: minWidth), spacing: 3), count: count)
+    }
 
     private var filteredAssets: [PHAsset] {
         ledgerManager.allAssets.filter { asset in

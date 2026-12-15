@@ -48,6 +48,8 @@ struct ContentView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, 24)
+                    .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 700 : .infinity)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .navigationTitle("PhotoOffload")
