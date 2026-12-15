@@ -10,6 +10,7 @@
 		051032424B1E2AA0A09F0A64 /* BackupEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02AF85A296E5859A68D47C21 /* BackupEngine.swift */; };
 		1A0728D4B0D82619A165B14B /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1F9CF510D753E6DABF6C69 /* ContentView.swift */; };
 		69CC31E51489DF344481B7DA /* PhotoOffloadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F84C35D7C54F803DE0C028C /* PhotoOffloadApp.swift */; };
+		6F6E60702342D02E238191C5 /* LedgerHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDCD9199478C92982BFACF9 /* LedgerHistoryView.swift */; };
 		A10AF25964ECF1D4563E235F /* DriveManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35363B35BD43D57CFCC3354C /* DriveManager.swift */; };
 		A6CDE7370387FE7195BFAFCD /* MediaPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B269E7FA0ECFD585A70D98E /* MediaPickerView.swift */; };
 		B32496ABE61EE6C20C29D2A8 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AD751B9E51E2F6E040FAEB /* Models.swift */; };
@@ -39,8 +40,9 @@
 		D4AD751B9E51E2F6E040FAEB /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		D9C070F00AC2C1703D5B502E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		EC9501BBFEA761D7F95BED6B /* PhotoOffload.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PhotoOffload.entitlements; sourceTree = "<group>"; };
+		EDDCD9199478C92982BFACF9 /* LedgerHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerHistoryView.swift; sourceTree = "<group>"; };
 		F2FF29352621DC7FCEE635CA /* PhotoOffloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoOffloadTests.swift; sourceTree = "<group>"; };
-		FCA35BD1F26125FA32FD5E54 /* PhotoOffload.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhotoOffload.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FCA35BD1F26125FA32FD5E54 /* PhotoOffload.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PhotoOffload.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FE1354D3CA297BD1F866BDED /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -52,6 +54,7 @@
 				AB1F9CF510D753E6DABF6C69 /* ContentView.swift */,
 				35363B35BD43D57CFCC3354C /* DriveManager.swift */,
 				FE1354D3CA297BD1F866BDED /* Info.plist */,
+				EDDCD9199478C92982BFACF9 /* LedgerHistoryView.swift */,
 				BF5BCDAE5D989305E69557B8 /* LedgerManager.swift */,
 				4B269E7FA0ECFD585A70D98E /* MediaPickerView.swift */,
 				D4AD751B9E51E2F6E040FAEB /* Models.swift */,
@@ -136,6 +139,7 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					1C064104288B1D2EC7F14FAA = {
+						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
 					39A93A7C8CDE3A097B710D99 = {
@@ -172,6 +176,7 @@
 				051032424B1E2AA0A09F0A64 /* BackupEngine.swift in Sources */,
 				1A0728D4B0D82619A165B14B /* ContentView.swift in Sources */,
 				A10AF25964ECF1D4563E235F /* DriveManager.swift in Sources */,
+				6F6E60702342D02E238191C5 /* LedgerHistoryView.swift in Sources */,
 				EA2E419222AFCABC6A75A557 /* LedgerManager.swift in Sources */,
 				A6CDE7370387FE7195BFAFCD /* MediaPickerView.swift in Sources */,
 				B32496ABE61EE6C20C29D2A8 /* Models.swift in Sources */,
@@ -244,7 +249,10 @@
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
-				GCC_PREPROCESSOR_DEFINITIONS = "DEBUG=1 ";
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"",
+				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES;
 				GCC_WARN_UNDECLARED_SELECTOR = YES;
@@ -257,7 +265,9 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
+					DEBUG,
+				);
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
@@ -292,7 +302,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 7U3WY5JX2Q;
+				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = PhotoOffload/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -333,7 +343,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 7U3WY5JX2Q;
+				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = PhotoOffload/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -392,7 +402,10 @@
 				GCC_DYNAMIC_NO_PIC = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
-				GCC_PREPROCESSOR_DEFINITIONS = "DEBUG=1 ";
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"",
+				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES;
 				GCC_WARN_UNDECLARED_SELECTOR = YES;
@@ -405,7 +418,9 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
+					DEBUG,
+				);
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

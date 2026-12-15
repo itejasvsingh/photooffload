@@ -3,7 +3,7 @@ import Photos
 
 // MARK: - Ledger
 
-struct LedgerEntry: Codable, Hashable {
+struct LedgerEntry: Codable, Hashable, Identifiable {
     let originalFilename: String
     let creationDateMs: Int64
     let fileSize: Int64
@@ -14,6 +14,8 @@ struct LedgerEntry: Codable, Hashable {
     /// Relative path from the drive root (e.g. "2026/December/01DEC.heic").
     /// Optional so entries written by earlier versions still decode cleanly.
     let relativePath: String?
+
+    var id: String { localIdentifier }
 
     init(
         originalFilename: String,

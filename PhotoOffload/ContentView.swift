@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var showMediaPicker = false
     @State private var showDeleteConfirmation = false
     @State private var showResumeAlert = false
+    @State private var showHistory = false
     @State private var photoAccessMessage: String?
     @State private var deleteMessage: String?
 
@@ -61,9 +62,21 @@ struct ContentView: View {
                             .background(.fill.tertiary, in: Circle())
                     }
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showHistory = true } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(.fill.tertiary, in: Circle())
+                    }
+                }
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView(settings: settings)
+            }
+            .sheet(isPresented: $showHistory) {
+                LedgerHistoryView(ledgerManager: ledgerManager)
             }
             .sheet(isPresented: $showMediaPicker) {
                 MediaPickerView(

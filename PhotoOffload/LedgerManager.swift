@@ -25,6 +25,13 @@ final class LedgerManager: ObservableObject {
     private var keys = Set<String>()
     /// Also track by localIdentifier as a fast UI lookup for the gallery picker.
     private var uploadedLocalIdentifiers = Set<String>()
+    /// Full ledger entries for history view (sorted by backedUpAt descending).
+    @Published private(set) var entries: [LedgerEntry] = []
+
+    /// Clears the local history entries (used by history view).
+    func clearEntries() {
+        entries = []
+    }
 
     private let driveManager: DriveManager
     private let localURL: URL
@@ -104,6 +111,66 @@ final class LedgerManager: ObservableObject {
         self.keys = loaded.0
         self.uploadedLocalIdentifiers = loaded.1
         self.backedUpCount = keys.count
+
+        // Rebuild entries array from combined ledger (for history view)
+        await rebuildEntries()
+    }
+
+    /// Rebuilds the entries array from the combined ledger (drive + local).
+    private func rebuildEntries() async {
+        let driveFolder = driveManager.status.folderURL
+        let driveLedger = driveManager.ledgerURL
+        let localLedger = self.localURL
+
+        let combinedEntries = await Task.detached(priority: .userInitiated) { () -> [LedgerEntry] in
+            var combined: [String: LedgerEntry] = [:]
+            let fm = FileManager.default
+
+            if let folder = driveFolder, let ledgerURL = driveLedger {
+                let accessing = folder.startAccessingSecurityScopedResource()
+                defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+
+                if accessing && fm.isReadableFile(atPath: folder.path) {
+                    var driveKeys = Set<String>()
+                    if let localData = try? Data(contentsOf: localLedger) {
+                        for entry in LedgerCoding.entries(from: localData) {
+                            combined[entry.key] = entry
+                        }
+                    }
+                    if let driveData = try? Data(contentsOf: ledgerURL) {
+                        for entry in LedgerCoding.entries(from: driveData) {
+                            combined[entry.key] = entry
+                            driveKeys.insert(entry.key)
+                        }
+                    }
+
+                    // Verify against drive
+                    var verified: [LedgerEntry] = []
+                    for (_, entry) in combined {
+                        let existsOnDrive: Bool
+                        if let relPath = entry.relativePath, !relPath.isEmpty {
+                            let fileURL = folder.appendingPathComponent(relPath)
+                            existsOnDrive = fm.fileExists(atPath: fileURL.path)
+                        } else {
+                            existsOnDrive = driveKeys.contains(entry.key)
+                        }
+                        if existsOnDrive {
+                            verified.append(entry)
+                        }
+                    }
+                    return verified
+                }
+            }
+
+            // Drive not connected: return local entries
+            if let localData = try? Data(contentsOf: localLedger) {
+                return LedgerCoding.entries(from: localData)
+            }
+            return []
+        }.value
+
+        // Sort by backedUpAt descending (newest first)
+        self.entries = combinedEntries.sorted { $0.backedUpAt > $1.backedUpAt }
     }
 
     // MARK: Recording
