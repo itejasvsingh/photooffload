@@ -137,7 +137,7 @@ struct MediaPickerView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .foregroundStyle(active ? .white : .primary)
+                            .foregroundStyle(active ? Color.white : Color.primary)
                             .background(
                                 active ? Color.blue : Color.primary.opacity(0.08),
                                 in: Capsule()
@@ -159,7 +159,7 @@ struct MediaPickerView: View {
                         .font(.subheadline.weight(.semibold))
                     Text(isDriveConnected ? "Ready to upload to SSD" : "Connect SSD to upload")
                         .font(.caption2)
-                        .foregroundStyle(isDriveConnected ? .secondary : .orange)
+                        .foregroundStyle(isDriveConnected ? Color.secondary : Color.orange)
                 }
 
                 Spacer()

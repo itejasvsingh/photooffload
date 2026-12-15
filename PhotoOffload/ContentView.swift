@@ -331,15 +331,38 @@ struct ContentView: View {
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     if backupEngine.isRunning {
-                        Text("\(backupEngine.processedCount) / \(backupEngine.totalCount)")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Text("\(backupEngine.processedCount) / \(backupEngine.totalCount)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Text(String(format: "%.2f%%", backupEngine.progress * 100))
+                                .font(.system(.caption, design: .monospaced).weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                        }
                     }
                 }
 
                 if backupEngine.isRunning {
                     VStack(alignment: .leading, spacing: 6) {
-                        ProgressBar(value: backupEngine.progress)
+                        // Overall progress
+                        HStack(spacing: 8) {
+                            ProgressBar(value: backupEngine.progress)
+                            Text(String(format: "%.2f%%", backupEngine.progress * 100))
+                                .font(.system(.caption, design: .monospaced).weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                                .frame(width: 64, alignment: .trailing)
+                        }
+                        // Current file progress (always visible during transfer)
+                        HStack(spacing: 8) {
+                            ProgressBar(value: backupEngine.currentFileProgress)
+                            Text(String(format: "%.2f%%", backupEngine.currentFileProgress * 100))
+                                .font(.system(.caption, design: .monospaced).weight(.medium))
+                                .foregroundStyle(.blue)
+                                .contentTransition(.numericText())
+                                .frame(width: 64, alignment: .trailing)
+                        }
                         Text(backupEngine.currentFile)
                             .font(.caption)
                             .foregroundStyle(.secondary)

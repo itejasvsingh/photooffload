@@ -6,6 +6,7 @@ import UIKit
 final class BackupEngine: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var progress: Double = 0
+    @Published private(set) var currentFileProgress: Double = 0
     @Published private(set) var currentFile: String = ""
     @Published private(set) var processedCount: Int = 0
     @Published private(set) var totalCount: Int = 0
@@ -149,6 +150,7 @@ final class BackupEngine: ObservableObject {
 
                 let name = PhotoLibrary.primaryResource(of: asset)?.originalFilename ?? "Unknown"
                 currentFile = name
+                currentFileProgress = 0
 
                 let creationDate = PhotoLibrary.creationDate(of: asset)
                 let datePrefix = BackupNaming.datePrefix(for: creationDate)
@@ -162,7 +164,7 @@ final class BackupEngine: ObservableObject {
                 }
 
                 do {
-                    let outcome = try await Self.backupAsset(
+                    let outcome = try await backupAsset(
                         asset,
                         to: folderURL,
                         number: nextNumber,
@@ -237,7 +239,7 @@ final class BackupEngine: ObservableObject {
 
     /// Copies every part of one asset (original photo or video, Live Photo video, optional edit).
     /// All-or-nothing: if any part fails, every file already written for this asset is removed.
-    nonisolated private static func backupAsset(
+    private func backupAsset(
         _ asset: PHAsset,
         to folderURL: URL,
         number: Int,
@@ -298,11 +300,14 @@ final class BackupEngine: ObservableObject {
                 if fm.fileExists(atPath: destURL.path) {
                     throw BackupError.writeFailed("\(part.fileName) already exists")
                 }
-                let size = try await copyResource(
+                let size = try await Self.copyResource(
                     part.resource,
                     to: destURL,
                     creationDate: creationDate,
-                    modificationDate: modificationDate
+                    modificationDate: modificationDate,
+                    progressHandler: { @MainActor progress in
+                        self.currentFileProgress = progress
+                    }
                 )
                 written.append(destURL)
                 totalBytes += size
@@ -333,7 +338,8 @@ final class BackupEngine: ObservableObject {
         _ resource: PHAssetResource,
         to destURL: URL,
         creationDate: Date,
-        modificationDate: Date
+        modificationDate: Date,
+        progressHandler: (@MainActor @Sendable (Double) -> Void)? = nil
     ) async throws -> Int64 {
         let fm = FileManager.default
         let ext = destURL.pathExtension
@@ -347,7 +353,8 @@ final class BackupEngine: ObservableObject {
             try? fm.removeItem(at: partialURL)
         }
 
-        try await writeResourceToFile(resource, to: tempURL)
+        // Stage 1: Read from Photos library (iCloud or local) to temp file
+        try await writeResourceToFile(resource, to: tempURL, progressHandler: progressHandler)
 
         let size = fileSize(at: tempURL)
         guard size > 0 else { throw BackupError.verificationFailed }
@@ -356,7 +363,14 @@ final class BackupEngine: ObservableObject {
             throw BackupError.noSpace
         }
 
-        try fm.copyItem(at: tempURL, to: partialURL)
+        // Stage 2: Copy from temp to SSD (.partial) with progress tracking
+        // This is the actual SSD write — can be slow for large videos
+        if let progressHandler {
+            try await copyWithProgress(from: tempURL, to: partialURL, totalSize: size, progressHandler: progressHandler)
+        } else {
+            try fm.copyItem(at: tempURL, to: partialURL)
+        }
+
         guard fileSize(at: partialURL) == size else { throw BackupError.verificationFailed }
 
         try fm.moveItem(at: partialURL, to: destURL)
@@ -365,10 +379,50 @@ final class BackupEngine: ObservableObject {
         return size
     }
 
-    nonisolated private static func writeResourceToFile(_ resource: PHAssetResource, to url: URL) async throws {
+    /// Copies file with progress updates by streaming in chunks
+    private static func copyWithProgress(
+        from srcURL: URL,
+        to dstURL: URL,
+        totalSize: Int64,
+        progressHandler: @MainActor @Sendable (Double) -> Void
+    ) async throws {
+        let chunkSize = 1_048_576 // 1 MB chunks
+        let fm = FileManager.default
+        
+        // Ensure destination file exists
+        if !fm.fileExists(atPath: dstURL.path) {
+            fm.createFile(atPath: dstURL.path, contents: nil)
+        }
+        
+        let input = try FileHandle(forReadingFrom: srcURL)
+        let output = try FileHandle(forWritingTo: dstURL)
+        defer {
+            try? input.close()
+            try? output.close()
+        }
+
+        var bytesCopied: Int64 = 0
+        while true {
+            let chunk = try input.read(upToCount: chunkSize)
+            guard let data = chunk, !data.isEmpty else { break }
+            try output.write(contentsOf: data)
+            bytesCopied += Int64(data.count)
+            let progress = Double(bytesCopied) / Double(totalSize)
+            await MainActor.run { progressHandler(progress) }
+        }
+    }
+
+    nonisolated private static func writeResourceToFile(_ resource: PHAssetResource, to url: URL, progressHandler: (@MainActor @Sendable (Double) -> Void)? = nil) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let options = PHAssetResourceRequestOptions()
             options.isNetworkAccessAllowed = true // fetches originals kept in iCloud if needed
+            if let progressHandler {
+                options.progressHandler = { @Sendable progress in
+                    Task { @MainActor in
+                        progressHandler(progress)
+                    }
+                }
+            }
 
             PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
                 if let error = error {

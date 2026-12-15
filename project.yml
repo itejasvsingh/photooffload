@@ -88,11 +88,14 @@ targets:
     settings:
       base:
         PRODUCT_NAME: PhotoOffload
-        PRODUCT_BUNDLE_IDENTIFIER: com.yourname.photooffload
+        PRODUCT_BUNDLE_IDENTIFIER: com.tejasv.photooffload
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: PhotoOffload/Info.plist
+    scheme:
+      testTargets:
+        - PhotoOffloadTests
   PhotoOffloadTests:
     type: bundle.unit-test
     platform: iOS
@@ -102,10 +105,11 @@ targets:
     settings:
       base:
         PRODUCT_NAME: PhotoOffloadTests
-        PRODUCT_BUNDLE_IDENTIFIER: com.yourname.photooffload.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.tejasv.photooffload.tests
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
         TARGETED_DEVICE_FAMILY: "1,2"
-        TEST_HOST: "/PhotoOffload.app/PhotoOffload"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PhotoOffload.app/PhotoOffload"
+        GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: PhotoOffload
