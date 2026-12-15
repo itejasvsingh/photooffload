@@ -153,7 +153,11 @@ final class LedgerManager: ObservableObject {
     nonisolated static func makeKey(for asset: PHAsset) -> String? {
         guard let primary = PhotoLibrary.primaryResource(of: asset) else { return nil }
         let ms = BackupNaming.creationMs(PhotoLibrary.creationDate(of: asset))
-        return BackupNaming.ledgerKey(originalFilename: primary.originalFilename, creationDateMs: ms)
+        // Try to get file size from PHAssetResource via KVC (undocumented but works on iOS 17+)
+        // Falls back to 0 if unavailable — same filename+timestamp with unknown size will still
+        // produce a distinct key from ones with known size, but may collide with other unknown-size entries.
+        let fileSize = (primary.value(forKey: "fileSize") as? Int64) ?? 0
+        return BackupNaming.ledgerKey(originalFilename: primary.originalFilename, creationDateMs: ms, fileSize: fileSize)
     }
 
     /// Runs off the main thread. Library order (oldest first) is preserved.

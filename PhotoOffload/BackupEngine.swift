@@ -392,6 +392,7 @@ final class BackupEngine: ObservableObject {
                     to: destURL,
                     creationDate: creationDate,
                     modificationDate: modificationDate,
+                    thoroughVerification: settings.thoroughVerification,
                     progressHandler: { @MainActor progress in
                         self.currentFileProgress = progress
                     }
@@ -426,6 +427,7 @@ final class BackupEngine: ObservableObject {
         to destURL: URL,
         creationDate: Date,
         modificationDate: Date,
+        thoroughVerification: Bool = false,
         progressHandler: (@MainActor @Sendable (Double) -> Void)? = nil
     ) async throws -> Int64 {
         let fm = FileManager.default
@@ -446,6 +448,12 @@ final class BackupEngine: ObservableObject {
         let size = fileSize(at: tempURL)
         guard size > 0 else { throw BackupError.verificationFailed }
 
+        // Compute source checksum if thorough verification enabled
+        var sourceChecksum: UInt32?
+        if thoroughVerification {
+            sourceChecksum = try CRC32.fileChecksum(at: tempURL)
+        }
+
         if let free = freeSpace(at: destURL.deletingLastPathComponent()), free < size + 100_000_000 {
             throw BackupError.noSpace
         }
@@ -459,6 +467,14 @@ final class BackupEngine: ObservableObject {
         }
 
         guard fileSize(at: partialURL) == size else { throw BackupError.verificationFailed }
+
+        // Verify checksum if thorough verification enabled
+        if thoroughVerification, let expected = sourceChecksum {
+            let actual = try CRC32.fileChecksum(at: partialURL)
+            if actual != expected {
+                throw BackupError.checksumMismatch
+            }
+        }
 
         try fm.moveItem(at: partialURL, to: destURL)
         try? fm.setAttributes([.creationDate: creationDate, .modificationDate: modificationDate],

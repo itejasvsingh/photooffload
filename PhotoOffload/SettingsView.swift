@@ -27,6 +27,16 @@ struct SettingsView: View {
                         }
                     }
                     .tint(.blue)
+
+                    Toggle(isOn: $settings.thoroughVerification) {
+                        Label {
+                            Text("Thorough verification (checksum, slower)")
+                        } icon: {
+                            Image(systemName: "checkmark.shield.fill")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .tint(.blue)
                 } header: {
                     Text("Backup Options")
                 } footer: {
@@ -36,6 +46,9 @@ struct SettingsView: View {
                         }
                         if settings.includeEditedVersions {
                             Text("Edited versions are saved with an '_edited' suffix.")
+                        }
+                        if settings.thoroughVerification {
+                            Text("Computes CRC32 checksum of each file after copying to the SSD and verifies it matches the source. Slower but detects silent data corruption.")
                         }
                     }
                     .font(.caption)

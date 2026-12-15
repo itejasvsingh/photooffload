@@ -54,9 +54,15 @@ final class PhotoOffloadTests: XCTestCase {
     }
 
     func testLedgerKeyConsistency() {
-        let key1 = BackupNaming.ledgerKey(originalFilename: "IMG_1234.HEIC", creationDateMs: 1704067200000)
-        let key2 = BackupNaming.ledgerKey(originalFilename: "IMG_1234.HEIC", creationDateMs: 1704067200000)
+        let key1 = BackupNaming.ledgerKey(originalFilename: "IMG_1234.HEIC", creationDateMs: 1704067200000, fileSize: 123456)
+        let key2 = BackupNaming.ledgerKey(originalFilename: "IMG_1234.HEIC", creationDateMs: 1704067200000, fileSize: 123456)
         XCTAssertEqual(key1, key2)
-        XCTAssertEqual(key1, "IMG_1234.HEIC|1704067200000")
+        XCTAssertEqual(key1, "IMG_1234.HEIC|1704067200000|123456")
+    }
+
+    func testLedgerKeyDifferentFileSize() {
+        let key1 = BackupNaming.ledgerKey(originalFilename: "IMG_1234.HEIC", creationDateMs: 1704067200000, fileSize: 1000)
+        let key2 = BackupNaming.ledgerKey(originalFilename: "IMG_1234.HEIC", creationDateMs: 1704067200000, fileSize: 2000)
+        XCTAssertNotEqual(key1, key2)
     }
 }

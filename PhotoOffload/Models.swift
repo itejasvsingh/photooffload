@@ -36,7 +36,7 @@ struct LedgerEntry: Codable, Hashable {
     }
 
     var key: String {
-        BackupNaming.ledgerKey(originalFilename: originalFilename, creationDateMs: creationDateMs)
+        BackupNaming.ledgerKey(originalFilename: originalFilename, creationDateMs: creationDateMs, fileSize: fileSize)
     }
 }
 
@@ -91,6 +91,7 @@ enum BackupError: LocalizedError {
     case assetNotFound
     case writeFailed(String)
     case verificationFailed
+    case checksumMismatch
     case noSpace
 
     var errorDescription: String? {
@@ -100,6 +101,7 @@ enum BackupError: LocalizedError {
         case .assetNotFound: return "Original file not found in library"
         case .writeFailed(let msg): return "Write failed: \(msg)"
         case .verificationFailed: return "File verification failed"
+        case .checksumMismatch: return "File checksum mismatch — data may be corrupted"
         case .noSpace: return "Not enough free space on the drive"
         }
     }
@@ -113,6 +115,7 @@ final class AppSettings: ObservableObject {
         static let deleteAfterBackup = "PhotoOffload.deleteAfterBackup"
         static let includeEditedVersions = "PhotoOffload.includeEditedVersions"
         static let manualSelectionMode = "PhotoOffload.manualSelectionMode"
+        static let thoroughVerification = "PhotoOffload.thoroughVerification"
     }
 
     @Published var deleteAfterBackup: Bool {
@@ -127,10 +130,15 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(manualSelectionMode, forKey: Keys.manualSelectionMode) }
     }
 
+    @Published var thoroughVerification: Bool {
+        didSet { UserDefaults.standard.set(thoroughVerification, forKey: Keys.thoroughVerification) }
+    }
+
     init() {
         deleteAfterBackup = UserDefaults.standard.bool(forKey: Keys.deleteAfterBackup)
         includeEditedVersions = UserDefaults.standard.bool(forKey: Keys.includeEditedVersions)
         manualSelectionMode = UserDefaults.standard.bool(forKey: Keys.manualSelectionMode)
+        thoroughVerification = UserDefaults.standard.bool(forKey: Keys.thoroughVerification)
     }
 }
 
@@ -146,8 +154,8 @@ enum BackupNaming {
         "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
     ]
 
-    static func ledgerKey(originalFilename: String, creationDateMs: Int64) -> String {
-        return "\(originalFilename)|\(creationDateMs)"
+    static func ledgerKey(originalFilename: String, creationDateMs: Int64, fileSize: Int64) -> String {
+        return "\(originalFilename)|\(creationDateMs)|\(fileSize)"
     }
 
     static func creationMs(_ date: Date) -> Int64 {
@@ -261,5 +269,40 @@ enum PhotoLibrary {
 
     static func primaryResource(of asset: PHAsset) -> PHAssetResource? {
         return PHAssetResource.assetResources(for: asset).first { $0.type == .photo || $0.type == .video }
+    }
+}
+
+// MARK: - Checksum utility (CRC32 via zlib)
+
+import zlib
+
+/// Streaming CRC32 computation for file verification.
+/// Uses zlib's crc32 which is fast and available in the iOS SDK.
+struct CRC32 {
+    private var value: UInt32 = 0
+
+    mutating func update(with data: Data) {
+        value = data.withUnsafeBytes { bytes in
+            let ptr = bytes.bindMemory(to: UInt8.self).baseAddress
+            return UInt32(crc32(uLong(value), ptr, uInt(data.count)))
+        }
+    }
+
+    var checksum: UInt32 {
+        return value
+    }
+
+    /// Convenience: compute CRC32 of an entire file in chunks.
+    static func fileChecksum(at url: URL, chunkSize: Int = 1_048_576) throws -> UInt32 {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        var crc = CRC32()
+        while true {
+            let chunk = try handle.read(upToCount: chunkSize)
+            guard let data = chunk, !data.isEmpty else { break }
+            crc.update(with: data)
+        }
+        return crc.checksum
     }
 }
