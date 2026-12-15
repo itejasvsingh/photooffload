@@ -42,7 +42,7 @@ struct SettingsView: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
                         if settings.deleteAfterBackup {
-                            Text("After a run you can delete the verified items. They move to Recently Deleted for 30 days. Only items whose files were all copied and size-checked are offered.")
+                            Text("After any backup (Auto Sync or manual selection), you can delete the verified items. They move to Recently Deleted for 30 days. Only items whose files were all copied and verified are offered.")
                         }
                         if settings.includeEditedVersions {
                             Text("Edited versions are saved with an '_edited' suffix.")
